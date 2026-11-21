@@ -25,6 +25,7 @@ export interface TranslationDictionary {
     inventory: string;
     products: string;
     movements: string;
+    customers: string;
     expenses: string;
     ledger: string;
     reports: string;
@@ -157,6 +158,8 @@ export interface TranslationDictionary {
     quantityChange: string;
     emptyTitle: string;
     emptySubtitle: string;
+    archiveProduct: string;
+    archiveConfirm: string;
     units: {
       piece: string;
       box: string;
@@ -167,6 +170,24 @@ export interface TranslationDictionary {
       meter: string;
       custom: string;
     };
+  };
+  customers: {
+    title: string;
+    newCustomer: string;
+    editCustomer: string;
+    detailsTitle: string;
+    name: string;
+    phone: string;
+    email: string;
+    address: string;
+    notes: string;
+    totalPurchases: string;
+    outstandingBalance: string;
+    lastTransaction: string;
+    emptyTitle: string;
+    emptySubtitle: string;
+    archiveCustomer: string;
+    archiveConfirm: string;
   };
   movements: {
     title: string;
@@ -198,6 +219,10 @@ export interface TranslationDictionary {
     paidStatus: string;
     partialStatus: string;
     unpaidStatus: string;
+    voidSale: string;
+    voidConfirm: string;
+    voidReasonPrompt: string;
+    voidedBadge: string;
   };
   expenses: {
     title: string;
@@ -208,7 +233,29 @@ export interface TranslationDictionary {
     account: string;
     emptyTitle: string;
     emptySubtitle: string;
+    voidExpense: string;
+    voidConfirm: string;
+    voidReasonPrompt: string;
+    voidedBadge: string;
     categories: Record<ExpenseCategory, string>;
+  };
+  rbac: {
+    membersTitle: string;
+    membersSubtitle: string;
+    inviteMember: string;
+    editRole: string;
+    removeMember: string;
+    removeConfirm: string;
+    role: string;
+    status: string;
+    active: string;
+    invited: string;
+    suspended: string;
+    email: string;
+    name: string;
+    rolesMatrix: string;
+    currentRoleLabel: string;
+    switchRoleTest: string;
   };
   ledger: {
     title: string;

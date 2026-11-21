@@ -5,6 +5,8 @@ import { getDictionary, Language, ThemeMode, TranslationDictionary, VoiceLocale 
 import { getWorkspaceMode, setWorkspaceMode as persistWorkspaceMode, WorkspaceMode, repository } from '@/lib/data/repository';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { getOfflineDrafts } from '@/lib/data/offline-drafts';
+import { hasPermission as checkPermission } from '@/lib/rbac/permissions';
+import { OrganizationRole, PermissionKey } from '@/lib/rbac/types';
 
 interface ToastItem {
   id: string;
@@ -28,6 +30,9 @@ interface AppContextValue {
   workspaceMode: WorkspaceMode;
   userEmail: string | null;
   businessName: string;
+  currentUserRole: OrganizationRole;
+  setCurrentUserRole: (role: OrganizationRole) => Promise<void>;
+  hasPermission: (permission: PermissionKey) => boolean;
   offlineDraftsCount: number;
   syncOfflineDrafts: () => Promise<void>;
   refreshWorkspaceMode: () => void;
@@ -47,6 +52,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [workspaceMode, setWorkspaceModeState] = useState<WorkspaceMode>('demo');
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [businessName, setBusinessName] = useState<string>('Whisper Ledger');
+  const [currentUserRole, setCurrentUserRoleState] = useState<OrganizationRole>('owner');
   const [offlineDraftsCount, setOfflineDraftsCount] = useState<number>(0);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -76,6 +82,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const savedCurrency = localStorage.getItem('wl_currency');
     if (savedCurrency) setCurrencyState(savedCurrency);
+
+    repository.getCurrentUserRole().then(setCurrentUserRoleState).catch(() => undefined);
 
     setWorkspaceModeState(getWorkspaceMode());
     setIsOnline(navigator.onLine);
@@ -231,6 +239,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [language, currency, t.common.currency]
   );
 
+  const hasPermission = useCallback(
+    (permission: PermissionKey) => checkPermission(currentUserRole, permission),
+    [currentUserRole]
+  );
+
+  const setCurrentUserRole = useCallback(async (role: OrganizationRole) => {
+    setCurrentUserRoleState(role);
+    await repository.setCurrentUserRole(role);
+  }, []);
+
   return (
     <AppContext.Provider
       value={{
@@ -249,6 +267,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         workspaceMode,
         userEmail,
         businessName,
+        currentUserRole,
+        setCurrentUserRole,
+        hasPermission,
         offlineDraftsCount,
         syncOfflineDrafts,
         refreshWorkspaceMode,

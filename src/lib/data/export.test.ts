@@ -55,6 +55,7 @@ describe('Data Export & Backup Engine', () => {
         saleDate: '2026-11-21T01:00:00Z',
         notes: 'ملاحظة',
         source: 'voice',
+        status: 'active',
         createdAt: '2026-11-21T01:00:00Z',
         items: [{ id: 'si-1', productId: 'p1', productName: 'قهوة', quantity: 2, unitPrice: 100, lineTotal: 200 }],
       },
@@ -75,7 +76,9 @@ describe('Data Export & Backup Engine', () => {
         paymentMethod: 'cash',
         account: 'cash_drawer',
         expenseDate: '2026-11-21T02:00:00Z',
+        notes: null,
         source: 'voice',
+        status: 'active',
         createdAt: '2026-11-21T02:00:00Z',
       },
     ];
@@ -93,7 +96,9 @@ describe('Data Export & Backup Engine', () => {
         direction: 'in',
         amount: 180,
         paymentMethod: 'cash',
+        referenceId: null,
         title: 'بيع - أحمد',
+        subtitle: null,
         occurredAt: '2026-11-21T01:00:00Z',
       },
     ];

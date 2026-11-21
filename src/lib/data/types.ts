@@ -1,4 +1,5 @@
 import { ExpenseCategory, Language, PaymentMethod, ThemeMode, VoiceLocale } from '../i18n/types';
+import { OrganizationMember, OrganizationRole } from '../rbac/types';
 
 export type ProductUnit = 'piece' | 'box' | 'carton' | 'kg' | 'gram' | 'liter' | 'meter' | 'custom';
 
@@ -22,7 +23,7 @@ export interface InventoryMovement {
   id: string;
   productId: string;
   productName?: string;
-  movementType: 'addition' | 'reduction' | 'adjustment' | 'sale_deduction' | 'initial';
+  movementType: 'addition' | 'reduction' | 'adjustment' | 'sale_deduction' | 'sale_void_reversal' | 'initial';
   quantityChange: number;
   previousStock: number;
   newStock: number;
@@ -52,6 +53,10 @@ export interface Sale {
   notes: string | null;
   source: 'manual' | 'voice';
   items: SaleItem[];
+  status: 'active' | 'voided';
+  voidedAt?: string | null;
+  voidReason?: string | null;
+  voidedBy?: string | null;
   createdAt: string;
 }
 
@@ -65,12 +70,32 @@ export interface Expense {
   expenseDate: string;
   notes: string | null;
   source: 'manual' | 'voice';
+  status: 'active' | 'voided';
+  voidedAt?: string | null;
+  voidReason?: string | null;
+  voidedBy?: string | null;
   createdAt: string;
+}
+
+export interface Customer {
+  id: string;
+  organizationId: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  notes: string | null;
+  isArchived: boolean;
+  totalPurchases: number;
+  outstandingBalance: number;
+  lastTransactionDate: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface LedgerTransaction {
   id: string;
-  transactionType: 'sale' | 'expense' | 'stock_movement' | 'payment';
+  transactionType: 'sale' | 'expense' | 'stock_movement' | 'payment' | 'sale_void' | 'expense_void';
   direction: 'in' | 'out' | 'neutral';
   amount: number;
   paymentMethod: PaymentMethod | null;
@@ -78,6 +103,18 @@ export interface LedgerTransaction {
   title: string;
   subtitle: string | null;
   occurredAt: string;
+}
+
+export interface AuditLog {
+  id: string;
+  organizationId: string;
+  userId: string;
+  userEmail?: string;
+  action: string;
+  entityType: string;
+  entityId?: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
 }
 
 export interface OrganizationSettings {
@@ -99,6 +136,17 @@ export interface CreateProductInput {
   sellingPrice: number;
   currentStock: number;
   minStockThreshold: number;
+}
+
+export interface UpdateProductInput {
+  sku?: string;
+  name?: string;
+  description?: string;
+  unit?: ProductUnit;
+  costPrice?: number;
+  sellingPrice?: number;
+  minStockThreshold?: number;
+  isArchived?: boolean;
 }
 
 export interface CreateSaleInput {
@@ -129,3 +177,40 @@ export interface CreateExpenseInput {
   source?: 'manual' | 'voice';
   idempotencyKey?: string;
 }
+
+export interface UpdateExpenseInput {
+  amount?: number;
+  category?: ExpenseCategory;
+  description?: string;
+  paymentMethod?: PaymentMethod;
+  account?: string;
+  expenseDate?: string;
+  notes?: string;
+}
+
+export interface CreateCustomerInput {
+  name: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  notes?: string;
+}
+
+export interface UpdateCustomerInput {
+  name?: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  notes?: string;
+  isArchived?: boolean;
+}
+
+export interface AdjustStockInput {
+  productId: string;
+  movementType: 'addition' | 'reduction' | 'adjustment';
+  quantityChange: number;
+  reason: string;
+  notes?: string;
+}
+
+export type { OrganizationMember, OrganizationRole };

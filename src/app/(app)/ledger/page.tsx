@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Package, Search } from 'lucide-react';
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Eye, Package, Search } from 'lucide-react';
 import { useApp } from '@/components/providers/app-provider';
-import { Badge, Card, EmptyState, Input, PageHeader, Select } from '@/components/ui/primitives';
+import { Badge, EmptyState, Input, PageHeader, Select } from '@/components/ui/primitives';
+import { ColumnDef, DataTable, RowAction } from '@/components/tables/DataTable';
+import { ViewModal } from '@/components/modals/ViewModal';
 import { repository } from '@/lib/data/repository';
 import { LedgerTransaction } from '@/lib/data/types';
 
@@ -14,6 +16,7 @@ export default function LedgerPage() {
   const [methodFilter, setMethodFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  const [viewTransaction, setViewTransaction] = useState<LedgerTransaction | null>(null);
 
   useEffect(() => {
     repository
@@ -37,6 +40,90 @@ export default function LedgerPage() {
       return true;
     });
   }, [transactions, typeFilter, methodFilter, search]);
+
+  const columns: ColumnDef<LedgerTransaction>[] = [
+    {
+      key: 'title',
+      header: 'البيان',
+      render: (tx) => (
+        <div className="flex items-center gap-3">
+          <div
+            className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+              tx.direction === 'in'
+                ? 'bg-emerald-500/15 text-emerald-400'
+                : tx.direction === 'out'
+                ? 'bg-red-500/15 text-red-400'
+                : 'bg-surface-elevated text-muted-foreground'
+            }`}
+          >
+            {tx.direction === 'in' ? (
+              <ArrowDownLeft className="w-4 h-4" />
+            ) : tx.direction === 'out' ? (
+              <ArrowUpRight className="w-4 h-4" />
+            ) : (
+              <Package className="w-4 h-4" />
+            )}
+          </div>
+          <div>
+            <p className="font-semibold text-foreground truncate">{tx.title}</p>
+            <p className="text-xs text-muted-foreground truncate">
+              {tx.subtitle || new Date(tx.occurredAt).toLocaleString()}
+            </p>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'type',
+      header: 'النوع',
+      render: (tx) => {
+        const typeMap: Record<string, string> = {
+          sale: t.ledger.typeSale,
+          expense: t.ledger.typeExpense,
+          stock_movement: t.ledger.typeStock,
+          payment: t.ledger.typePayment,
+          sale_void: 'رد مبيعات',
+          expense_void: 'استرداد مصروف',
+        };
+        return <Badge tone="neutral">{typeMap[tx.transactionType] || tx.transactionType}</Badge>;
+      },
+    },
+    {
+      key: 'method',
+      header: 'طريقة الدفع',
+      render: (tx) => (
+        <span className="text-xs text-muted-foreground">
+          {tx.paymentMethod ? t.paymentMethods[tx.paymentMethod] : '-'}
+        </span>
+      ),
+    },
+    {
+      key: 'amount',
+      header: 'المبلغ',
+      render: (tx) =>
+        tx.amount > 0 ? (
+          <span
+            className={`font-bold tabular-nums ${
+              tx.direction === 'in' ? 'text-emerald-400' : 'text-red-400'
+            }`}
+          >
+            {tx.direction === 'in' ? '+' : '-'}
+            {formatMoney(tx.amount)}
+          </span>
+        ) : (
+          <span className="text-muted-foreground text-xs">-</span>
+        ),
+    },
+  ];
+
+  const getRowActions = (tx: LedgerTransaction): RowAction[] => [
+    {
+      label: 'عرض القيد',
+      icon: Eye,
+      onClick: () => setViewTransaction(tx),
+      tone: 'default',
+    },
+  ];
 
   return (
     <div className="space-y-6">
@@ -69,69 +156,87 @@ export default function LedgerPage() {
         </Select>
       </div>
 
-      {loading ? (
-        <Card className="p-8 text-center text-sm text-muted-foreground">{t.common.loading}</Card>
-      ) : filtered.length === 0 ? (
-        <EmptyState icon={ArrowLeftRight} title={t.ledger.empty} />
-      ) : (
-        <Card className="divide-y divide-border">
-          {filtered.map((tx) => (
-            <div key={tx.id} className="p-4 flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3 min-w-0">
-                <div
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                    tx.direction === 'in'
-                      ? 'bg-emerald-500/15 text-emerald-400'
-                      : tx.direction === 'out'
-                      ? 'bg-red-500/15 text-red-400'
-                      : 'bg-surface-elevated text-muted-foreground'
+      <DataTable
+        data={filtered}
+        keyExtractor={(tx) => tx.id}
+        columns={columns}
+        onRowClick={(tx) => setViewTransaction(tx)}
+        actions={getRowActions}
+        loading={loading}
+        emptyState={<EmptyState icon={ArrowLeftRight} title={t.ledger.empty} />}
+      />
+
+      {/* View Ledger Transaction Modal */}
+      {viewTransaction && (
+        <ViewModal
+          isOpen={Boolean(viewTransaction)}
+          onClose={() => setViewTransaction(null)}
+          title={viewTransaction.title}
+          subtitle={new Date(viewTransaction.occurredAt).toLocaleString()}
+          badge={
+            <Badge
+              tone={
+                viewTransaction.direction === 'in'
+                  ? 'success'
+                  : viewTransaction.direction === 'out'
+                  ? 'danger'
+                  : 'neutral'
+              }
+            >
+              {viewTransaction.direction === 'in'
+                ? 'وارد (+)'
+                : viewTransaction.direction === 'out'
+                ? 'صادر (-)'
+                : 'محايد'}
+            </Badge>
+          }
+        >
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 p-3.5 rounded-2xl bg-surface-elevated text-xs">
+              <div>
+                <span className="text-muted-foreground">نوع المعاملة:</span>
+                <p className="font-semibold text-sm mt-0.5">{viewTransaction.transactionType}</p>
+              </div>
+              <div>
+                <span className="text-muted-foreground">المبلغ:</span>
+                <p
+                  className={`font-bold text-base tabular-nums mt-0.5 ${
+                    viewTransaction.direction === 'in' ? 'text-emerald-400' : 'text-red-400'
                   }`}
                 >
-                  {tx.direction === 'in' ? (
-                    <ArrowDownLeft className="w-4 h-4" />
-                  ) : tx.direction === 'out' ? (
-                    <ArrowUpRight className="w-4 h-4" />
-                  ) : (
-                    <Package className="w-4 h-4" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <p className="font-medium text-sm truncate">{tx.title}</p>
-                    <Badge tone="neutral">
-                      {tx.transactionType === 'sale'
-                        ? t.ledger.typeSale
-                        : tx.transactionType === 'expense'
-                        ? t.ledger.typeExpense
-                        : tx.transactionType === 'stock_movement'
-                        ? t.ledger.typeStock
-                        : t.ledger.typePayment}
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground truncate">
-                    {tx.subtitle || new Date(tx.occurredAt).toLocaleString()}
-                  </p>
-                </div>
-              </div>
-
-              <div className="text-end shrink-0">
-                {tx.amount > 0 && (
-                  <p
-                    className={`font-bold text-sm tabular-nums ${
-                      tx.direction === 'in' ? 'text-emerald-400' : 'text-red-400'
-                    }`}
-                  >
-                    {tx.direction === 'in' ? '+' : '-'}
-                    {formatMoney(tx.amount)}
-                  </p>
-                )}
-                <p className="text-[11px] text-muted-foreground">
-                  {new Date(tx.occurredAt).toLocaleDateString()}
+                  {viewTransaction.direction === 'in' ? '+' : '-'}
+                  {formatMoney(viewTransaction.amount)}
                 </p>
               </div>
+              {viewTransaction.paymentMethod && (
+                <div>
+                  <span className="text-muted-foreground">طريقة الدفع:</span>
+                  <p className="font-semibold text-sm mt-0.5">
+                    {t.paymentMethods[viewTransaction.paymentMethod]}
+                  </p>
+                </div>
+              )}
+              {viewTransaction.referenceId && (
+                <div>
+                  <span className="text-muted-foreground">المعرف المرجعي:</span>
+                  <p className="font-mono text-xs mt-0.5 truncate">{viewTransaction.referenceId}</p>
+                </div>
+              )}
             </div>
-          ))}
-        </Card>
+
+            {viewTransaction.subtitle && (
+              <p className="text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">البيان الإضافي:</span>{' '}
+                {viewTransaction.subtitle}
+              </p>
+            )}
+
+            <div className="text-[11px] text-muted-foreground space-y-1 pt-1 border-t border-border">
+              <p>رقم القيد: {viewTransaction.id}</p>
+              <p>قيد محاسبي مسجل وغير قابل للتعديل المباشر حفاظاً على النزاهة المالية.</p>
+            </div>
+          </div>
+        </ViewModal>
       )}
     </div>
   );

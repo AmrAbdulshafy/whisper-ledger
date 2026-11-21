@@ -19,6 +19,7 @@ import {
   Settings,
   ShoppingBag,
   Sun,
+  Users,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -59,6 +60,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { href: '/voice', label: t.nav.voice, icon: Mic },
     { href: '/sales', label: t.nav.sales, icon: ShoppingBag },
     { href: '/products', label: t.nav.products, icon: Package },
+    { href: '/customers', label: t.nav.customers, icon: Users },
     { href: '/movements', label: t.nav.movements, icon: ArrowLeftRight },
     { href: '/expenses', label: t.nav.expenses, icon: Receipt },
     { href: '/ledger', label: t.nav.ledger, icon: ArrowLeftRight },
@@ -292,6 +294,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               {[
+                { href: '/customers', label: t.nav.customers, icon: Users },
                 { href: '/expenses', label: t.nav.expenses, icon: Receipt },
                 { href: '/ledger', label: t.nav.ledger, icon: ArrowLeftRight },
                 { href: '/movements', label: t.nav.movements, icon: Package },

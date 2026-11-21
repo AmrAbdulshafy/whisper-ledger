@@ -1,14 +1,21 @@
 import { calculateSale, validateExpenseAmount } from '../finance/calculations';
 import {
+  CreateCustomerInput,
   CreateExpenseInput,
   CreateProductInput,
   CreateSaleInput,
+  Customer,
   Expense,
   InventoryMovement,
   LedgerTransaction,
+  OrganizationMember,
+  OrganizationRole,
   OrganizationSettings,
   Product,
   Sale,
+  UpdateCustomerInput,
+  UpdateExpenseInput,
+  UpdateProductInput,
 } from './types';
 
 interface DemoState {
@@ -18,9 +25,12 @@ interface DemoState {
   sales: Sale[];
   expenses: Expense[];
   transactions: LedgerTransaction[];
+  customers: Customer[];
+  members: OrganizationMember[];
+  currentUserRole: OrganizationRole;
 }
 
-const STORAGE_KEY = 'whisper_ledger_demo_v1';
+const STORAGE_KEY = 'whisper_ledger_demo_v2';
 
 function createInitialState(): DemoState {
   const now = new Date();
@@ -75,6 +85,38 @@ function createInitialState(): DemoState {
     updatedAt: earlierIso,
   };
 
+  const cust1: Customer = {
+    id: 'demo-cust-1',
+    organizationId: 'demo-org',
+    name: 'أحمد محمود',
+    phone: '01012345678',
+    email: 'ahmed@example.com',
+    address: 'شارع الجلاء، الزقازيق',
+    notes: 'عميل مميز - دفع نقدي',
+    isArchived: false,
+    totalPurchases: 330,
+    outstandingBalance: 80,
+    lastTransactionDate: earlierIso,
+    createdAt: earlierIso,
+    updatedAt: earlierIso,
+  };
+
+  const cust2: Customer = {
+    id: 'demo-cust-2',
+    organizationId: 'demo-org',
+    name: 'سارة إبراهيم',
+    phone: '01298765432',
+    email: 'sara@example.com',
+    address: 'حي الزهور، القاهرة',
+    notes: 'طلبات جملة أسبوعية',
+    isArchived: false,
+    totalPurchases: 880,
+    outstandingBalance: 0,
+    lastTransactionDate: earlierIso,
+    createdAt: earlierIso,
+    updatedAt: earlierIso,
+  };
+
   const s1: Sale = {
     id: 'demo-sale-1',
     customerName: 'أحمد محمود',
@@ -87,6 +129,7 @@ function createInitialState(): DemoState {
     saleDate: earlierIso,
     notes: 'تسليم المحل',
     source: 'voice',
+    status: 'active',
     items: [
       {
         id: 'demo-si-1',
@@ -110,6 +153,7 @@ function createInitialState(): DemoState {
     expenseDate: earlierIso,
     notes: null,
     source: 'voice',
+    status: 'active',
     createdAt: earlierIso,
   };
 
@@ -161,6 +205,39 @@ function createInitialState(): DemoState {
     },
   ];
 
+  const members: OrganizationMember[] = [
+    {
+      id: 'mem-1',
+      organizationId: 'demo-org',
+      userId: 'usr-owner',
+      userEmail: 'owner@whisperledger.com',
+      fullName: 'عمرو عبد الشافي (المالك)',
+      role: 'owner',
+      status: 'active',
+      joinedAt: earlierIso,
+    },
+    {
+      id: 'mem-2',
+      organizationId: 'demo-org',
+      userId: 'usr-admin',
+      userEmail: 'admin@whisperledger.com',
+      fullName: 'مدير التشغيل',
+      role: 'admin',
+      status: 'active',
+      joinedAt: earlierIso,
+    },
+    {
+      id: 'mem-3',
+      organizationId: 'demo-org',
+      userId: 'usr-cashier',
+      userEmail: 'cashier@whisperledger.com',
+      fullName: 'محمود كاشير',
+      role: 'cashier',
+      status: 'active',
+      joinedAt: earlierIso,
+    },
+  ];
+
   return {
     settings: {
       organizationId: 'demo-org',
@@ -176,6 +253,9 @@ function createInitialState(): DemoState {
     sales: [s1],
     expenses: [e1],
     transactions,
+    customers: [cust1, cust2],
+    members,
+    currentUserRole: 'owner',
   };
 }
 
@@ -256,7 +336,7 @@ export const demoStore = {
     return product;
   },
 
-  updateProduct(id: string, patch: Partial<CreateProductInput> & { isArchived?: boolean }): Product {
+  updateProduct(id: string, patch: UpdateProductInput): Product {
     const state = loadState();
     const idx = state.products.findIndex((p) => p.id === id);
     if (idx === -1) throw new Error('Product not found');
@@ -268,6 +348,15 @@ export const demoStore = {
     state.products[idx] = updated;
     saveState(state);
     return updated;
+  },
+
+  archiveProduct(id: string): void {
+    const state = loadState();
+    const idx = state.products.findIndex((p) => p.id === id);
+    if (idx === -1) throw new Error('Product not found');
+    state.products[idx].isArchived = true;
+    state.products[idx].updatedAt = new Date().toISOString();
+    saveState(state);
   },
 
   adjustStock(
@@ -361,6 +450,7 @@ export const demoStore = {
       saleDate: input.saleDate || now,
       notes: input.notes?.trim() || null,
       source: input.source ?? 'manual',
+      status: 'active',
       items: calc.items.map((ci) => ({
         id: `si-${crypto.randomUUID()}`,
         productId: ci.productId ?? null,
@@ -414,6 +504,61 @@ export const demoStore = {
     return sale;
   },
 
+  voidSale(id: string, reason: string): void {
+    const state = loadState();
+    const idx = state.sales.findIndex((s) => s.id === id);
+    if (idx === -1) throw new Error('Sale not found');
+    const sale = state.sales[idx];
+    if (sale.status === 'voided') throw new Error('Sale is already voided');
+
+    const now = new Date().toISOString();
+    state.sales[idx].status = 'voided';
+    state.sales[idx].voidedAt = now;
+    state.sales[idx].voidReason = reason;
+
+    // Reverse product stock
+    for (const item of sale.items) {
+      if (item.productId) {
+        const pIdx = state.products.findIndex((p) => p.id === item.productId);
+        if (pIdx !== -1) {
+          const prev = state.products[pIdx].currentStock;
+          const next = prev + item.quantity;
+          state.products[pIdx].currentStock = next;
+          state.products[pIdx].updatedAt = now;
+
+          state.movements.unshift({
+            id: `mov-${crypto.randomUUID()}`,
+            productId: item.productId,
+            productName: item.productName,
+            movementType: 'sale_void_reversal',
+            quantityChange: item.quantity,
+            previousStock: prev,
+            newStock: next,
+            notes: `إلغاء بيع: ${reason}`,
+            createdAt: now,
+          });
+        }
+      }
+    }
+
+    // Insert compensating transaction if cash was collected
+    if (sale.amountPaid > 0) {
+      state.transactions.unshift({
+        id: `tx-${crypto.randomUUID()}`,
+        transactionType: 'sale_void',
+        direction: 'out',
+        amount: sale.amountPaid,
+        paymentMethod: sale.paymentMethod,
+        referenceId: sale.id,
+        title: `إلغاء بيع - ${sale.customerName || 'عميل'}`,
+        subtitle: `سبب الإلغاء: ${reason}`,
+        occurredAt: now,
+      });
+    }
+
+    saveState(state);
+  },
+
   listExpenses(): Expense[] {
     return loadState().expenses;
   },
@@ -432,6 +577,7 @@ export const demoStore = {
       expenseDate: input.expenseDate || now,
       notes: input.notes?.trim() || null,
       source: input.source ?? 'manual',
+      status: 'active',
       createdAt: now,
     };
     state.expenses.unshift(expense);
@@ -448,6 +594,156 @@ export const demoStore = {
     });
     saveState(state);
     return expense;
+  },
+
+  updateExpense(id: string, patch: UpdateExpenseInput): Expense {
+    const state = loadState();
+    const idx = state.expenses.findIndex((e) => e.id === id);
+    if (idx === -1) throw new Error('Expense not found');
+    const updated: Expense = {
+      ...state.expenses[idx],
+      ...patch,
+    };
+    state.expenses[idx] = updated;
+    saveState(state);
+    return updated;
+  },
+
+  voidExpense(id: string, reason: string): void {
+    const state = loadState();
+    const idx = state.expenses.findIndex((e) => e.id === id);
+    if (idx === -1) throw new Error('Expense not found');
+    const exp = state.expenses[idx];
+    if (exp.status === 'voided') throw new Error('Expense is already voided');
+
+    const now = new Date().toISOString();
+    state.expenses[idx].status = 'voided';
+    state.expenses[idx].voidedAt = now;
+    state.expenses[idx].voidReason = reason;
+
+    // Compensating ledger entry (refund of expense out)
+    state.transactions.unshift({
+      id: `tx-${crypto.randomUUID()}`,
+      transactionType: 'expense_void',
+      direction: 'in',
+      amount: exp.amount,
+      paymentMethod: exp.paymentMethod,
+      referenceId: exp.id,
+      title: `إلغاء مصروف - ${exp.description}`,
+      subtitle: `سبب الإلغاء: ${reason}`,
+      occurredAt: now,
+    });
+
+    saveState(state);
+  },
+
+  // Customer Management
+  listCustomers(includeArchived = false): Customer[] {
+    const state = loadState();
+    return state.customers.filter((c) => includeArchived || !c.isArchived);
+  },
+
+  getCustomer(id: string): Customer | null {
+    return loadState().customers.find((c) => c.id === id) ?? null;
+  },
+
+  createCustomer(input: CreateCustomerInput): Customer {
+    const state = loadState();
+    const now = new Date().toISOString();
+    const customer: Customer = {
+      id: `cust-${crypto.randomUUID()}`,
+      organizationId: state.settings.organizationId,
+      name: input.name.trim(),
+      phone: input.phone?.trim() || null,
+      email: input.email?.trim() || null,
+      address: input.address?.trim() || null,
+      notes: input.notes?.trim() || null,
+      isArchived: false,
+      totalPurchases: 0,
+      outstandingBalance: 0,
+      lastTransactionDate: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.customers.unshift(customer);
+    saveState(state);
+    return customer;
+  },
+
+  updateCustomer(id: string, patch: UpdateCustomerInput): Customer {
+    const state = loadState();
+    const idx = state.customers.findIndex((c) => c.id === id);
+    if (idx === -1) throw new Error('Customer not found');
+    const updated: Customer = {
+      ...state.customers[idx],
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    state.customers[idx] = updated;
+    saveState(state);
+    return updated;
+  },
+
+  archiveCustomer(id: string): void {
+    const state = loadState();
+    const idx = state.customers.findIndex((c) => c.id === id);
+    if (idx === -1) throw new Error('Customer not found');
+    state.customers[idx].isArchived = true;
+    state.customers[idx].updatedAt = new Date().toISOString();
+    saveState(state);
+  },
+
+  // RBAC & Members
+  listMembers(): OrganizationMember[] {
+    return loadState().members;
+  },
+
+  getCurrentUserRole(): OrganizationRole {
+    return loadState().currentUserRole;
+  },
+
+  setCurrentUserRole(role: OrganizationRole): void {
+    const state = loadState();
+    state.currentUserRole = role;
+    saveState(state);
+  },
+
+  updateMemberRole(memberId: string, newRole: OrganizationRole): void {
+    const state = loadState();
+    const idx = state.members.findIndex((m) => m.id === memberId);
+    if (idx === -1) throw new Error('Member not found');
+    if (state.members[idx].role === 'owner' && newRole !== 'owner') {
+      throw new Error('Owner role cannot be removed');
+    }
+    state.members[idx].role = newRole;
+    saveState(state);
+  },
+
+  inviteMember(email: string, role: OrganizationRole): OrganizationMember {
+    const state = loadState();
+    const now = new Date().toISOString();
+    const member: OrganizationMember = {
+      id: `mem-${crypto.randomUUID()}`,
+      organizationId: state.settings.organizationId,
+      userId: `usr-${crypto.randomUUID().slice(0, 8)}`,
+      userEmail: email.trim().toLowerCase(),
+      fullName: email.split('@')[0],
+      role,
+      status: 'invited',
+      joinedAt: now,
+    };
+    state.members.push(member);
+    saveState(state);
+    return member;
+  },
+
+  removeMember(memberId: string): void {
+    const state = loadState();
+    const member = state.members.find((m) => m.id === memberId);
+    if (!member) throw new Error('Member not found');
+    if (member.role === 'owner') throw new Error('Cannot remove organization owner');
+    state.members = state.members.filter((m) => m.id !== memberId);
+    saveState(state);
   },
 
   listTransactions(): LedgerTransaction[] {

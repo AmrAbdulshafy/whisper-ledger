@@ -43,5 +43,5 @@ next-env.d.ts
 
 # scratch and local dumps
 scratch/
-*.sql
+!supabase/migrations/*.sql`nscratch/*.sql
 *.bak
