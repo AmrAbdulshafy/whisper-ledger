@@ -247,6 +247,13 @@ export interface TranslationDictionary {
     saveSettings: string;
     saved: string;
     workspaceMode: string;
+    exportSection: string;
+    exportSubtitle: string;
+    exportProducts: string;
+    exportSales: string;
+    exportExpenses: string;
+    exportLedger: string;
+    exportBackup: string;
   };
   paymentMethods: Record<PaymentMethod, string>;
 }

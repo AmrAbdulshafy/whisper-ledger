@@ -2,7 +2,9 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { getDictionary, Language, ThemeMode, TranslationDictionary, VoiceLocale } from '@/lib/i18n';
-import { getWorkspaceMode, WorkspaceMode } from '@/lib/data/repository';
+import { getWorkspaceMode, setWorkspaceMode as persistWorkspaceMode, WorkspaceMode, repository } from '@/lib/data/repository';
+import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import { getOfflineDrafts } from '@/lib/data/offline-drafts';
 
 interface ToastItem {
   id: string;
@@ -24,6 +26,10 @@ interface AppContextValue {
   setCurrency: (currency: string) => void;
   isOnline: boolean;
   workspaceMode: WorkspaceMode;
+  userEmail: string | null;
+  businessName: string;
+  offlineDraftsCount: number;
+  syncOfflineDrafts: () => Promise<void>;
   refreshWorkspaceMode: () => void;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
   formatMoney: (amount: number) => string;
@@ -38,8 +44,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [voiceLocale, setVoiceLocaleState] = useState<VoiceLocale>('ar-EG');
   const [currency, setCurrencyState] = useState<string>('EGP');
   const [isOnline, setIsOnline] = useState<boolean>(true);
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('demo');
+  const [workspaceMode, setWorkspaceModeState] = useState<WorkspaceMode>('demo');
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [businessName, setBusinessName] = useState<string>('Whisper Ledger');
+  const [offlineDraftsCount, setOfflineDraftsCount] = useState<number>(0);
+  const [syncing, setSyncing] = useState<boolean>(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const refreshDraftsCount = useCallback(async () => {
+    try {
+      const drafts = await getOfflineDrafts();
+      setOfflineDraftsCount(drafts.length);
+    } catch {
+      setOfflineDraftsCount(0);
+    }
+  }, []);
 
   useEffect(() => {
     const savedLang = localStorage.getItem('wl_language') as Language | null;
@@ -58,11 +77,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const savedCurrency = localStorage.getItem('wl_currency');
     if (savedCurrency) setCurrencyState(savedCurrency);
 
-    setWorkspaceMode(getWorkspaceMode());
+    setWorkspaceModeState(getWorkspaceMode());
     setIsOnline(navigator.onLine);
+    refreshDraftsCount();
 
-    const onOnline = () => setIsOnline(true);
-    const onOffline = () => setIsOnline(false);
+    // Check Cloud Supabase session dynamically
+    const supabase = createSupabaseBrowserClient();
+    if (supabase) {
+      supabase.auth.getUser().then(({ data }) => {
+        if (data.user) {
+          persistWorkspaceMode('supabase');
+          setWorkspaceModeState('supabase');
+          setUserEmail(data.user.email ?? null);
+          repository.getSettings().then((s) => {
+            if (s.organizationName) setBusinessName(s.organizationName);
+            if (s.currency) setCurrencyState(s.currency);
+          }).catch(() => undefined);
+        }
+      });
+
+      const { data: authSub } = supabase.auth.onAuthStateChange((_event, session) => {
+        if (session?.user) {
+          persistWorkspaceMode('supabase');
+          setWorkspaceModeState('supabase');
+          setUserEmail(session.user.email ?? null);
+        } else {
+          setUserEmail(null);
+        }
+      });
+
+      return () => {
+        authSub.subscription.unsubscribe();
+      };
+    }
+  }, [refreshDraftsCount]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      refreshDraftsCount();
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      refreshDraftsCount();
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
 
@@ -74,7 +132,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, []);
+  }, [refreshDraftsCount]);
 
   useEffect(() => {
     const applyTheme = () => {
@@ -117,8 +175,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshWorkspaceMode = useCallback(() => {
-    setWorkspaceMode(getWorkspaceMode());
-  }, []);
+    setWorkspaceModeState(getWorkspaceMode());
+    refreshDraftsCount();
+  }, [refreshDraftsCount]);
 
   const showToast = useCallback(
     (message: string, type: 'success' | 'error' | 'info' = 'info') => {
@@ -130,6 +189,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     []
   );
+
+  const syncOfflineDrafts = useCallback(async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const { synced, failed } = await repository.syncPendingDrafts();
+      await refreshDraftsCount();
+      if (synced > 0) {
+        showToast(
+          language === 'ar'
+            ? `تمت مزامنة ${synced} معاملة بنجاح!`
+            : `Successfully synced ${synced} transaction(s)!`,
+          'success'
+        );
+      }
+      if (failed > 0) {
+        showToast(
+          language === 'ar'
+            ? `تعذر مزامنة ${failed} مسودة، يرجى إعادة المحاولة.`
+            : `Failed to sync ${failed} draft(s). Please retry.`,
+          'error'
+        );
+      }
+    } finally {
+      setSyncing(false);
+    }
+  }, [syncing, language, showToast, refreshDraftsCount]);
 
   const t = useMemo(() => getDictionary(language), [language]);
   const dir = language === 'ar' ? 'rtl' : 'ltr';
@@ -161,6 +247,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setCurrency,
         isOnline,
         workspaceMode,
+        userEmail,
+        businessName,
+        offlineDraftsCount,
+        syncOfflineDrafts,
         refreshWorkspaceMode,
         showToast,
         formatMoney,

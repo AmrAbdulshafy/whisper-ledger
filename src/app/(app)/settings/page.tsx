@@ -1,9 +1,18 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { Database, Download } from 'lucide-react';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge, Button, Card, Input, PageHeader, Select } from '@/components/ui/primitives';
 import { repository } from '@/lib/data/repository';
+import {
+  downloadBlob,
+  generateExpensesCsv,
+  generateFullBackupJson,
+  generateLedgerCsv,
+  generateProductsCsv,
+  generateSalesCsv,
+} from '@/lib/data/export';
 import { Language, ThemeMode, VoiceLocale } from '@/lib/i18n';
 
 export default function SettingsPage() {
@@ -24,6 +33,95 @@ export default function SettingsPage() {
   const [businessName, setBusinessName] = useState('Whisper Ledger');
   const [allowNegativeStock, setAllowNegativeStock] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState<string | null>(null);
+
+  const handleExportProducts = async () => {
+    try {
+      setExporting('products');
+      const products = await repository.listProducts(true);
+      const csv = generateProductsCsv(products);
+      downloadBlob(csv, `whisper-ledger-products-${new Date().toISOString().slice(0, 10)}.csv`);
+      showToast(t.settings.saved, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Export failed', 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleExportSales = async () => {
+    try {
+      setExporting('sales');
+      const sales = await repository.listSales();
+      const csv = generateSalesCsv(sales);
+      downloadBlob(csv, `whisper-ledger-sales-${new Date().toISOString().slice(0, 10)}.csv`);
+      showToast(t.settings.saved, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Export failed', 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleExportExpenses = async () => {
+    try {
+      setExporting('expenses');
+      const expenses = await repository.listExpenses();
+      const csv = generateExpensesCsv(expenses);
+      downloadBlob(csv, `whisper-ledger-expenses-${new Date().toISOString().slice(0, 10)}.csv`);
+      showToast(t.settings.saved, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Export failed', 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleExportLedger = async () => {
+    try {
+      setExporting('ledger');
+      const transactions = await repository.listTransactions();
+      const csv = generateLedgerCsv(transactions);
+      downloadBlob(csv, `whisper-ledger-ledger-${new Date().toISOString().slice(0, 10)}.csv`);
+      showToast(t.settings.saved, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Export failed', 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleFullBackup = async () => {
+    try {
+      setExporting('backup');
+      const [settings, products, sales, expenses, movements, transactions] = await Promise.all([
+        repository.getSettings(),
+        repository.listProducts(true),
+        repository.listSales(),
+        repository.listExpenses(),
+        repository.listMovements(),
+        repository.listTransactions(),
+      ]);
+      const json = generateFullBackupJson({
+        settings,
+        products,
+        sales,
+        expenses,
+        movements,
+        transactions,
+      });
+      downloadBlob(
+        json,
+        `whisper-ledger-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        'application/json;charset=utf-8;'
+      );
+      showToast(t.settings.saved, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Backup failed', 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
 
   useEffect(() => {
     repository
@@ -168,6 +266,76 @@ export default function SettingsPage() {
           </Button>
         </div>
       </form>
+
+      <Card className="p-5 space-y-4">
+        <div>
+          <h2 className="font-semibold text-sm text-muted-foreground">
+            {t.settings.exportSection}
+          </h2>
+          <p className="text-xs text-muted-foreground/80 mt-1">
+            {t.settings.exportSubtitle}
+          </p>
+        </div>
+
+        <div className="grid sm:grid-cols-2 gap-3 pt-1">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={handleExportProducts}
+            disabled={exporting !== null}
+            className="flex items-center justify-center gap-2 text-xs"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exporting === 'products' ? t.common.loading : t.settings.exportProducts}</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={handleExportSales}
+            disabled={exporting !== null}
+            className="flex items-center justify-center gap-2 text-xs"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exporting === 'sales' ? t.common.loading : t.settings.exportSales}</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={handleExportExpenses}
+            disabled={exporting !== null}
+            className="flex items-center justify-center gap-2 text-xs"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exporting === 'expenses' ? t.common.loading : t.settings.exportExpenses}</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={handleExportLedger}
+            disabled={exporting !== null}
+            className="flex items-center justify-center gap-2 text-xs"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exporting === 'ledger' ? t.common.loading : t.settings.exportLedger}</span>
+          </Button>
+        </div>
+
+        <div className="pt-2 border-t border-border/60">
+          <Button
+            type="button"
+            variant="primary"
+            onClick={handleFullBackup}
+            disabled={exporting !== null}
+            className="w-full flex items-center justify-center gap-2 text-xs"
+          >
+            <Database className="w-4 h-4" />
+            <span>{exporting === 'backup' ? t.common.loading : t.settings.exportBackup}</span>
+          </Button>
+        </div>
+      </Card>
     </div>
   );
 }

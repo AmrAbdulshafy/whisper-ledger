@@ -1,5 +1,6 @@
 import { createSupabaseBrowserClient, isSupabaseConfigured } from '../supabase/client';
 import { demoStore } from './demo-store';
+import { getOfflineDrafts, removeOfflineDraft, saveOfflineDraft } from './offline-drafts';
 import {
   CreateExpenseInput,
   CreateProductInput,
@@ -31,8 +32,8 @@ export function setWorkspaceMode(mode: WorkspaceMode): void {
 async function getSupabaseContext() {
   const supabase = createSupabaseBrowserClient();
   if (!supabase) throw new Error('Supabase is not configured');
-  const { data: auth } = await supabase.auth.getUser();
-  if (!auth.user) throw new Error('Not authenticated');
+  const { data: auth, error: authErr } = await supabase.auth.getUser();
+  if (authErr || !auth?.user) throw new Error('Not authenticated');
 
   const { data: orgId, error } = await supabase.rpc('bootstrap_user_workspace', {
     p_org_name: 'My Business',
@@ -76,18 +77,21 @@ export const repository = {
       return demoStore.updateSettings(patch);
     }
     const { supabase, organizationId } = await getSupabaseContext();
-    if (patch.organizationName) {
+    if (patch.organizationName || patch.currency) {
       await supabase
         .from('organizations')
-        .update({ name: patch.organizationName, currency: patch.currency })
+        .update({
+          ...(patch.organizationName ? { name: patch.organizationName } : {}),
+          ...(patch.currency ? { currency: patch.currency } : {}),
+        })
         .eq('id', organizationId);
     }
     await supabase
       .from('settings')
       .update({
-        currency: patch.currency,
-        allow_negative_stock: patch.allowNegativeStock,
-        voice_locale: patch.voiceLocale,
+        ...(patch.currency ? { currency: patch.currency } : {}),
+        ...(patch.allowNegativeStock !== undefined ? { allow_negative_stock: patch.allowNegativeStock } : {}),
+        ...(patch.voiceLocale ? { voice_locale: patch.voiceLocale } : {}),
       })
       .eq('organization_id', organizationId);
     return this.getSettings();
@@ -181,14 +185,14 @@ export const repository = {
     const { data, error } = await supabase
       .from('products')
       .update({
-        sku: patch.sku,
-        name: patch.name,
-        description: patch.description,
-        unit: patch.unit,
-        cost_price: patch.costPrice,
-        selling_price: patch.sellingPrice,
-        min_stock_threshold: patch.minStockThreshold,
-        is_archived: patch.isArchived,
+        ...(patch.sku !== undefined ? { sku: patch.sku } : {}),
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.unit !== undefined ? { unit: patch.unit } : {}),
+        ...(patch.costPrice !== undefined ? { cost_price: patch.costPrice } : {}),
+        ...(patch.sellingPrice !== undefined ? { selling_price: patch.sellingPrice } : {}),
+        ...(patch.minStockThreshold !== undefined ? { min_stock_threshold: patch.minStockThreshold } : {}),
+        ...(patch.isArchived !== undefined ? { is_archived: patch.isArchived } : {}),
       })
       .eq('id', id)
       .eq('organization_id', organizationId)
@@ -303,9 +307,23 @@ export const repository = {
   },
 
   async createSale(input: CreateSaleInput): Promise<string> {
-    if (getWorkspaceMode() === 'demo') {
-      return demoStore.createSale(input).id;
+    const idempotencyKey = input.idempotencyKey || `sale-${crypto.randomUUID()}`;
+
+    // Handle offline gracefully
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await saveOfflineDraft({
+        id: idempotencyKey,
+        kind: 'sale',
+        payload: { ...input, idempotencyKey },
+        createdAt: new Date().toISOString(),
+      });
+      return idempotencyKey;
     }
+
+    if (getWorkspaceMode() === 'demo') {
+      return demoStore.createSale({ ...input, idempotencyKey }).id;
+    }
+
     const { supabase, organizationId } = await getSupabaseContext();
     const { data, error } = await supabase.rpc('create_sale_atomic', {
       p_organization_id: organizationId,
@@ -322,7 +340,7 @@ export const repository = {
       p_notes: input.notes ?? null,
       p_sale_date: input.saleDate ?? new Date().toISOString(),
       p_source: input.source ?? 'manual',
-      p_idempotency_key: input.idempotencyKey ?? null,
+      p_idempotency_key: idempotencyKey,
     });
     if (error) throw new Error(error.message);
     return String(data);
@@ -355,10 +373,66 @@ export const repository = {
   },
 
   async createExpense(input: CreateExpenseInput): Promise<Expense> {
-    if (getWorkspaceMode() === 'demo') {
-      return demoStore.createExpense(input);
+    const idempotencyKey = input.idempotencyKey || `exp-${crypto.randomUUID()}`;
+
+    // Handle offline gracefully
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await saveOfflineDraft({
+        id: idempotencyKey,
+        kind: 'expense',
+        payload: { ...input, idempotencyKey },
+        createdAt: new Date().toISOString(),
+      });
+      return {
+        id: idempotencyKey,
+        amount: input.amount,
+        category: input.category,
+        description: input.description,
+        paymentMethod: input.paymentMethod,
+        account: input.account,
+        expenseDate: input.expenseDate ?? new Date().toISOString(),
+        notes: input.notes ?? null,
+        source: input.source ?? 'manual',
+        createdAt: new Date().toISOString(),
+      };
     }
+
+    if (getWorkspaceMode() === 'demo') {
+      return demoStore.createExpense({ ...input, idempotencyKey });
+    }
+
     const { supabase, userId, organizationId } = await getSupabaseContext();
+
+    // Prefer atomic RPC function to prevent split-brain ledger states
+    const { data: rpcExpenseId, error: rpcErr } = await supabase.rpc('create_expense_atomic', {
+      p_organization_id: organizationId,
+      p_amount: input.amount,
+      p_category: input.category,
+      p_description: input.description,
+      p_payment_method: input.paymentMethod,
+      p_account: input.account,
+      p_expense_date: input.expenseDate ?? new Date().toISOString(),
+      p_notes: input.notes ?? null,
+      p_source: input.source ?? 'manual',
+      p_idempotency_key: idempotencyKey,
+    });
+
+    if (!rpcErr && rpcExpenseId) {
+      return {
+        id: String(rpcExpenseId),
+        amount: input.amount,
+        category: input.category,
+        description: input.description,
+        paymentMethod: input.paymentMethod,
+        account: input.account,
+        expenseDate: input.expenseDate ?? new Date().toISOString(),
+        notes: input.notes ?? null,
+        source: input.source ?? 'manual',
+        createdAt: new Date().toISOString(),
+      };
+    }
+
+    // Direct fallback with manual rollback guard if RPC isn't available
     const { data, error } = await supabase
       .from('expenses')
       .insert({
@@ -372,7 +446,7 @@ export const repository = {
         expense_date: input.expenseDate ?? new Date().toISOString(),
         notes: input.notes ?? null,
         source: input.source ?? 'manual',
-        idempotency_key: input.idempotencyKey ?? null,
+        idempotency_key: idempotencyKey,
       })
       .select()
       .single();
@@ -428,5 +502,30 @@ export const repository = {
       subtitle: row.subtitle,
       occurredAt: row.occurred_at,
     }));
+  },
+
+  async syncPendingDrafts(): Promise<{ synced: number; failed: number }> {
+    const drafts = await getOfflineDrafts();
+    if (!drafts || drafts.length === 0) return { synced: 0, failed: 0 };
+
+    let synced = 0;
+    let failed = 0;
+
+    for (const draft of drafts) {
+      try {
+        if (draft.kind === 'sale') {
+          await this.createSale(draft.payload as unknown as CreateSaleInput);
+        } else if (draft.kind === 'expense') {
+          await this.createExpense(draft.payload as unknown as CreateExpenseInput);
+        }
+        await removeOfflineDraft(draft.id);
+        synced++;
+      } catch (err) {
+        console.error('Failed to sync offline draft:', err);
+        failed++;
+      }
+    }
+
+    return { synced, failed };
   },
 };

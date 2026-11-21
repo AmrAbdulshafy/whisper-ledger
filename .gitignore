@@ -40,3 +40,8 @@ yarn-error.log*
 next-env.d.ts
 
 .vercel
+
+# scratch and local dumps
+scratch/
+*.sql
+*.bak

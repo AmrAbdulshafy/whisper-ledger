@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   ArrowLeftRight,
   BarChart3,
+  Cloud,
   Globe,
   Home,
   LogOut,
@@ -14,6 +15,7 @@ import {
   Moon,
   Package,
   Receipt,
+  RefreshCw,
   Settings,
   ShoppingBag,
   Sun,
@@ -35,9 +37,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setTheme,
     isOnline,
     workspaceMode,
+    businessName,
+    offlineDraftsCount,
+    syncOfflineDrafts,
     refreshWorkspaceMode,
   } = useApp();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  const handleManualSync = async () => {
+    setIsSyncing(true);
+    try {
+      await syncOfflineDrafts();
+    } finally {
+      setIsSyncing(false);
+    }
+  };
 
   const navItems = [
     { href: '/dashboard', label: t.nav.dashboard, icon: Home },
@@ -134,13 +149,51 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="hidden md:flex items-center gap-2">
-            {workspaceMode === 'demo' && <Badge tone="accent">{t.common.demoBadge}</Badge>}
+            {workspaceMode === 'demo' ? (
+              <Badge tone="accent">{t.common.demoBadge}</Badge>
+            ) : (
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs font-medium text-emerald-400">
+                <Cloud className="w-3.5 h-3.5" />
+                <span>{businessName || 'Cloud'}</span>
+              </div>
+            )}
+            {offlineDraftsCount > 0 && (
+              <button
+                type="button"
+                onClick={handleManualSync}
+                disabled={isSyncing}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-medium hover:bg-amber-500/25 transition-all"
+                title="Sync offline transactions to cloud"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>
+                  {offlineDraftsCount} {language === 'ar' ? 'معاملة غير متزامنة' : 'offline drafts'}
+                </span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
-            {workspaceMode === 'demo' && (
+            {offlineDraftsCount > 0 && (
+              <button
+                type="button"
+                onClick={handleManualSync}
+                disabled={isSyncing}
+                className="md:hidden flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-medium"
+                title="Sync offline transactions"
+              >
+                <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>{offlineDraftsCount}</span>
+              </button>
+            )}
+            {workspaceMode === 'demo' ? (
               <span className="md:hidden">
                 <Badge tone="accent">{t.common.demoBadge}</Badge>
+              </span>
+            ) : (
+              <span className="md:hidden flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-400 text-[11px] font-medium">
+                <Cloud className="w-3 h-3" />
+                <span className="truncate max-w-[80px]">{businessName || 'Cloud'}</span>
               </span>
             )}
             <button

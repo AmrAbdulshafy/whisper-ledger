@@ -248,6 +248,13 @@ export const en: TranslationDictionary = {
     saveSettings: 'Save Settings',
     saved: 'Settings saved',
     workspaceMode: 'Workspace Mode',
+    exportSection: 'Data Export & Backup',
+    exportSubtitle: 'Export all business records to Excel-friendly CSV or download a complete JSON backup.',
+    exportProducts: 'Export Products (CSV)',
+    exportSales: 'Export Sales (CSV)',
+    exportExpenses: 'Export Expenses (CSV)',
+    exportLedger: 'Export Financial Ledger (CSV)',
+    exportBackup: 'Download Full Backup (JSON)',
   },
   paymentMethods: {
     cash: 'Cash',

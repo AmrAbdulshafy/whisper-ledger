@@ -213,6 +213,77 @@ begin
 end;
 $$;
 
+create or replace function public.create_expense_atomic(
+  p_organization_id uuid,
+  p_amount numeric,
+  p_category text,
+  p_description text,
+  p_payment_method text default 'cash',
+  p_account text default 'cash_drawer',
+  p_expense_date timestamptz default now(),
+  p_notes text default null,
+  p_source text default 'manual',
+  p_idempotency_key text default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_existing_id uuid;
+  v_expense_id uuid;
+  v_amount numeric(14,2);
+begin
+  if v_user_id is null or not public.is_org_member(p_organization_id) then
+    raise exception 'Unauthorized organization access';
+  end if;
+
+  if p_idempotency_key is not null then
+    select id into v_existing_id
+    from public.expenses
+    where organization_id = p_organization_id and idempotency_key = p_idempotency_key;
+    if v_existing_id is not null then
+      return v_existing_id;
+    end if;
+  end if;
+
+  v_amount := round(coalesce(p_amount, 0), 2);
+  if v_amount <= 0 then
+    raise exception 'Expense amount must be positive';
+  end if;
+
+  insert into public.expenses (
+    organization_id, user_id, amount, category, description,
+    payment_method, account, expense_date, notes, source, idempotency_key
+  ) values (
+    p_organization_id, v_user_id, v_amount, p_category, trim(p_description),
+    p_payment_method, p_account, coalesce(p_expense_date, now()), p_notes,
+    case when p_source in ('manual', 'voice') then p_source else 'manual' end,
+    p_idempotency_key
+  )
+  returning id into v_expense_id;
+
+  insert into public.transactions (
+    organization_id, user_id, transaction_type, direction, amount,
+    payment_method, reference_id, title, subtitle, occurred_at
+  ) values (
+    p_organization_id, v_user_id, 'expense', 'out', v_amount,
+    p_payment_method, v_expense_id, trim(p_description), p_category, coalesce(p_expense_date, now())
+  );
+
+  insert into public.audit_logs (
+    organization_id, user_id, action, entity_type, entity_id, metadata
+  ) values (
+    p_organization_id, v_user_id, 'create_expense', 'expense', v_expense_id,
+    jsonb_build_object('amount', v_amount, 'category', p_category, 'source', p_source)
+  );
+
+  return v_expense_id;
+end;
+$$;
+
 create or replace function public.adjust_inventory_atomic(
   p_organization_id uuid,
   p_product_id uuid,

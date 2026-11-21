@@ -248,6 +248,13 @@ export const ar: TranslationDictionary = {
     saveSettings: 'حفظ الإعدادات',
     saved: 'تم حفظ الإعدادات',
     workspaceMode: 'وضع العمل الحالي',
+    exportSection: 'تصدير البيانات والنسخ الاحتياطي',
+    exportSubtitle: 'تصدير جميع بيانات النشاط بصيغة CSV المتوافقة مع Excel أو نسخة احتياطية شاملة JSON.',
+    exportProducts: 'تصدير المنتجات (CSV)',
+    exportSales: 'تصدير المبيعات (CSV)',
+    exportExpenses: 'تصدير المصاريف (CSV)',
+    exportLedger: 'تصدير السجل المالي (CSV)',
+    exportBackup: 'تحميل نسخة احتياطية كاملة (JSON)',
   },
   paymentMethods: {
     cash: 'نقدي (كاش)',
