@@ -1,0 +1,252 @@
+export type Language = 'ar' | 'en';
+export type ThemeMode = 'dark' | 'light' | 'system';
+export type VoiceLocale = 'ar-EG' | 'ar-SA' | 'en-US';
+
+export type PaymentMethod = 'cash' | 'card' | 'wallet' | 'bank' | 'credit' | 'other';
+export type ExpenseCategory =
+  | 'rent'
+  | 'salaries'
+  | 'transportation'
+  | 'utilities'
+  | 'purchases'
+  | 'marketing'
+  | 'maintenance'
+  | 'food'
+  | 'other';
+
+export interface TranslationDictionary {
+  appName: string;
+  tagline: string;
+  nav: {
+    home: string;
+    dashboard: string;
+    voice: string;
+    sales: string;
+    inventory: string;
+    products: string;
+    movements: string;
+    expenses: string;
+    ledger: string;
+    reports: string;
+    settings: string;
+    more: string;
+    signOut: string;
+  };
+  common: {
+    save: string;
+    saving: string;
+    cancel: string;
+    confirm: string;
+    edit: string;
+    delete: string;
+    archive: string;
+    search: string;
+    filter: string;
+    all: string;
+    loading: string;
+    retry: string;
+    back: string;
+    add: string;
+    notes: string;
+    date: string;
+    amount: string;
+    total: string;
+    subtotal: string;
+    discount: string;
+    paid: string;
+    remaining: string;
+    status: string;
+    offlineBanner: string;
+    demoBadge: string;
+    noData: string;
+    currency: string;
+    actions: string;
+    sourceVoice: string;
+    sourceManual: string;
+  };
+  auth: {
+    title: string;
+    subtitle: string;
+    email: string;
+    password: string;
+    fullName: string;
+    businessName: string;
+    signIn: string;
+    signUp: string;
+    switchToSignUp: string;
+    switchToSignIn: string;
+    tryDemo: string;
+    demoHint: string;
+    authError: string;
+    checkEmail: string;
+  };
+  dashboard: {
+    title: string;
+    periodToday: string;
+    periodWeek: string;
+    periodMonth: string;
+    salesTotal: string;
+    expensesTotal: string;
+    netCashMovement: string;
+    inventoryCount: string;
+    lowStockAlerts: string;
+    recentSales: string;
+    recentExpenses: string;
+    recentTransactions: string;
+    quickVoiceCta: string;
+    quickSaleCta: string;
+    quickExpenseCta: string;
+    noAlerts: string;
+  };
+  voice: {
+    title: string;
+    subtitle: string;
+    tapToSpeak: string;
+    listening: string;
+    processing: string;
+    stop: string;
+    cancel: string;
+    retry: string;
+    transcriptLabel: string;
+    transcriptPlaceholder: string;
+    analyzeTranscript: string;
+    unsupportedBrowser: string;
+    examplesTitle: string;
+    examples: string[];
+    previewTitle: string;
+    intentSale: string;
+    intentExpense: string;
+    intentStock: string;
+    intentUnknown: string;
+    confidence: string;
+    missingInfo: string;
+    confirmAndSave: string;
+    savedSuccess: string;
+    localeLabel: string;
+    productLabel: string;
+    quantityLabel: string;
+    unitPriceLabel: string;
+    totalLabel: string;
+    paidLabel: string;
+    remainingLabel: string;
+    customerLabel: string;
+    categoryLabel: string;
+    descriptionLabel: string;
+  };
+  products: {
+    title: string;
+    newProduct: string;
+    editProduct: string;
+    detailsTitle: string;
+    sku: string;
+    name: string;
+    description: string;
+    costPrice: string;
+    sellingPrice: string;
+    currentStock: string;
+    minStock: string;
+    unit: string;
+    lowStock: string;
+    inStock: string;
+    outOfStock: string;
+    archived: string;
+    adjustStock: string;
+    addStock: string;
+    reduceStock: string;
+    adjustmentType: string;
+    quantityChange: string;
+    emptyTitle: string;
+    emptySubtitle: string;
+    units: {
+      piece: string;
+      box: string;
+      carton: string;
+      kg: string;
+      gram: string;
+      liter: string;
+      meter: string;
+      custom: string;
+    };
+  };
+  movements: {
+    title: string;
+    addition: string;
+    reduction: string;
+    adjustment: string;
+    sale_deduction: string;
+    initial: string;
+    previous: string;
+    newStock: string;
+    empty: string;
+  };
+  sales: {
+    title: string;
+    newSale: string;
+    saleDetails: string;
+    selectProduct: string;
+    customItem: string;
+    addItem: string;
+    quantity: string;
+    unitPrice: string;
+    customerName: string;
+    paymentMethod: string;
+    amountPaid: string;
+    remainingBalance: string;
+    confirmSale: string;
+    emptyTitle: string;
+    emptySubtitle: string;
+    paidStatus: string;
+    partialStatus: string;
+    unpaidStatus: string;
+  };
+  expenses: {
+    title: string;
+    newExpense: string;
+    category: string;
+    description: string;
+    paymentMethod: string;
+    account: string;
+    emptyTitle: string;
+    emptySubtitle: string;
+    categories: Record<ExpenseCategory, string>;
+  };
+  ledger: {
+    title: string;
+    typeSale: string;
+    typeExpense: string;
+    typeStock: string;
+    typePayment: string;
+    empty: string;
+  };
+  reports: {
+    title: string;
+    salesRevenue: string;
+    expensesSummary: string;
+    cashCollected: string;
+    outstandingReceivables: string;
+    netCashMovement: string;
+    netCashNote: string;
+    stockValue: string;
+    topSelling: string;
+    lowStockProducts: string;
+    soldQty: string;
+  };
+  settings: {
+    title: string;
+    languageSection: string;
+    uiLanguage: string;
+    voiceLocale: string;
+    themeSection: string;
+    themeDark: string;
+    themeLight: string;
+    themeSystem: string;
+    businessSection: string;
+    businessName: string;
+    currency: string;
+    allowNegativeStock: string;
+    saveSettings: string;
+    saved: string;
+    workspaceMode: string;
+  };
+  paymentMethods: Record<PaymentMethod, string>;
+}
