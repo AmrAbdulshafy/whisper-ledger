@@ -45,7 +45,18 @@ export default function ProductsPage() {
     setLoading(true);
     repository
       .listProducts(false)
-      .then(setProducts)
+      .then((pList) => {
+        setProducts(pList);
+        if (typeof window !== 'undefined') {
+          const params = new URLSearchParams(window.location.search);
+          if (params.get('modal') === 'new') {
+            openCreateModal();
+          } else if (params.get('view')) {
+            const match = pList.find((p) => p.id === params.get('view'));
+            if (match) setViewProduct(match);
+          }
+        }
+      })
       .finally(() => setLoading(false));
   };
 

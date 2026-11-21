@@ -5,7 +5,8 @@ export function Card({
   children,
   className = '',
   glass = false,
-}: {
+  ...props
+}: React.HTMLAttributes<HTMLDivElement> & {
   children: React.ReactNode;
   className?: string;
   glass?: boolean;
@@ -15,6 +16,7 @@ export function Card({
       className={`rounded-2xl transition-colors ${
         glass ? 'glass-panel shadow-glass' : 'surface-card'
       } ${className}`}
+      {...props}
     >
       {children}
     </div>

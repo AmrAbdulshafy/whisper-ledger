@@ -14,6 +14,7 @@ export interface ViewModalProps {
   children: React.ReactNode;
   actions?: React.ReactNode;
   maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+  zIndex?: number;
 }
 
 export function ViewModal({
@@ -25,6 +26,7 @@ export function ViewModal({
   children,
   actions,
   maxWidth = 'lg',
+  zIndex,
 }: ViewModalProps) {
   const { t } = useApp();
 
@@ -33,6 +35,7 @@ export function ViewModal({
       isOpen={isOpen}
       onClose={onClose}
       maxWidth={maxWidth}
+      zIndex={zIndex}
       title={
         <div className="flex items-center gap-2.5 flex-wrap">
           <span className="truncate">{title}</span>

@@ -14,6 +14,7 @@ export interface ResponsiveDialogProps {
   maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   preventClose?: boolean;
   isDirty?: boolean;
+  zIndex?: number;
 }
 
 export function ResponsiveDialog({
@@ -26,6 +27,7 @@ export function ResponsiveDialog({
   maxWidth = 'lg',
   preventClose = false,
   isDirty = false,
+  zIndex = 50,
 }: ResponsiveDialogProps) {
   const { t } = useApp();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -121,7 +123,8 @@ export function ResponsiveDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm transition-opacity animate-in fade-in duration-200"
+      style={{ zIndex }}
+      className="fixed inset-0 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm transition-opacity animate-in fade-in duration-200"
       onClick={handleBackdropClick}
       aria-modal="true"
       role="dialog"

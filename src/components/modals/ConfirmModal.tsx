@@ -17,6 +17,7 @@ export interface ConfirmModalProps {
   tone?: 'danger' | 'warning' | 'accent';
   requireReason?: boolean;
   reasonPlaceholder?: string;
+  zIndex?: number;
 }
 
 export function ConfirmModal({
@@ -30,6 +31,7 @@ export function ConfirmModal({
   tone = 'danger',
   requireReason = false,
   reasonPlaceholder,
+  zIndex,
 }: ConfirmModalProps) {
   const { t, dir } = useApp();
   const [reason, setReason] = useState('');
@@ -71,6 +73,7 @@ export function ConfirmModal({
       onClose={handleClose}
       preventClose={loading}
       maxWidth="md"
+      zIndex={zIndex}
       title={
         <div className="flex items-center gap-2">
           {iconMap[tone]}

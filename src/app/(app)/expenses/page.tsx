@@ -37,7 +37,18 @@ export default function ExpensesPage() {
     setLoading(true);
     repository
       .listExpenses()
-      .then(setExpenses)
+      .then((eList) => {
+        setExpenses(eList);
+        if (typeof window !== 'undefined') {
+          const params = new URLSearchParams(window.location.search);
+          if (params.get('modal') === 'new') {
+            openCreateModal();
+          } else if (params.get('view')) {
+            const match = eList.find((e) => e.id === params.get('view'));
+            if (match) setViewExpense(match);
+          }
+        }
+      })
       .finally(() => setLoading(false));
   };
 

@@ -35,7 +35,18 @@ export default function CustomersPage() {
     setLoading(true);
     repository
       .listCustomers(false)
-      .then(setCustomers)
+      .then((cList) => {
+        setCustomers(cList);
+        if (typeof window !== 'undefined') {
+          const params = new URLSearchParams(window.location.search);
+          if (params.get('modal') === 'new') {
+            openCreateModal();
+          } else if (params.get('view')) {
+            const match = cList.find((c) => c.id === params.get('view'));
+            if (match) setViewCustomer(match);
+          }
+        }
+      })
       .finally(() => setLoading(false));
   };
 

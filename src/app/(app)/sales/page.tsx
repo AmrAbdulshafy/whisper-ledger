@@ -48,6 +48,15 @@ export default function SalesPage() {
       .then(([sList, pList]) => {
         setSales(sList);
         setProducts(pList);
+        if (typeof window !== 'undefined') {
+          const params = new URLSearchParams(window.location.search);
+          if (params.get('modal') === 'new') {
+            openCreateModal();
+          } else if (params.get('view')) {
+            const match = sList.find((s) => s.id === params.get('view'));
+            if (match) setViewSale(match);
+          }
+        }
       })
       .finally(() => setLoading(false));
   };

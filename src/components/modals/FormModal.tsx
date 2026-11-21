@@ -18,6 +18,7 @@ export interface FormModalProps {
   isDirty?: boolean;
   maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   disabled?: boolean;
+  zIndex?: number;
 }
 
 export function FormModal({
@@ -33,6 +34,7 @@ export function FormModal({
   isDirty = false,
   maxWidth = 'lg',
   disabled = false,
+  zIndex,
 }: FormModalProps) {
   const { t } = useApp();
 
@@ -43,6 +45,7 @@ export function FormModal({
       preventClose={saving}
       isDirty={isDirty}
       maxWidth={maxWidth}
+      zIndex={zIndex}
       title={title}
       description={description}
       footer={
