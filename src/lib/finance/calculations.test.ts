@@ -32,6 +32,27 @@ describe('Financial Calculation Engine', () => {
     expect(result.remainingBalance).toBe(140);
   });
 
+  it('verifies exact QA Prompt Phase 3 test case: 3 items × 100 EGP, discount 50, paid 100', () => {
+    const result = calculateSale({
+      items: [
+        { productName: 'Audit Product', quantity: 3, unitPrice: 100, availableStock: 10 },
+      ],
+      discount: 50,
+      amountPaid: 100,
+    });
+
+    // 1. Sale: 3 items × 100 EGP = 300 EGP
+    expect(result.subtotal).toBe(300);
+    // 2. Discount: 50 EGP
+    expect(result.discount).toBe(50);
+    // 4. Correct final total: 250 EGP
+    expect(result.total).toBe(250);
+    // 3. Paid: 100 EGP
+    expect(result.amountPaid).toBe(100);
+    // 5. Correct outstanding balance: 150 EGP
+    expect(result.remainingBalance).toBe(150);
+  });
+
   it('rejects empty items', () => {
     expect(() =>
       calculateSale({ items: [], discount: 0, amountPaid: 0 })

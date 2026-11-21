@@ -40,12 +40,15 @@ describe('Voice Transaction Deterministic Parser', () => {
     expect(res.currency).toBe('SAR');
   });
 
-  it('parses English sale with partial cash payment', () => {
-    const res = parseVoiceTranscript('Sold three products for 500 pounds and received 300 in cash.');
-    expect(res.intent).toBe('sale');
-    expect(res.quantity).toBe(3);
-    expect(res.totalAmount).toBe(500);
-    expect(res.paidAmount).toBe(300);
-    expect(res.remainingAmount).toBe(200);
+  it('parses Phase 4 exact Egyptian Arabic examples: stock purchase and electricity bill', () => {
+    const stockRes = parseVoiceTranscript('اشتريت ٥ كراتين ب ١٥٠٠ جنيه');
+    expect(stockRes.intent).toBe('stock_addition');
+    expect(stockRes.quantity).toBe(5);
+    expect(stockRes.totalAmount).toBe(1500);
+
+    const expenseRes = parseVoiceTranscript('دفعت ٣٠٠ جنيه كهرباء');
+    expect(expenseRes.intent).toBe('expense');
+    expect(expenseRes.totalAmount).toBe(300);
+    expect(expenseRes.expenseCategory).toBe('utilities');
   });
 });

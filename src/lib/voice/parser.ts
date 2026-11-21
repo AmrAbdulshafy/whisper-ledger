@@ -215,10 +215,17 @@ export function parseVoiceTranscript(rawTranscript: string): ExtractedTransactio
   }
 
   if (intent === 'stock_addition') {
+    const hasUnitPriceCue = /(الواحدة|القطعة|الكرتونة|العلبة|الكيلو|اللتر|each|per)/i.test(clean);
+
     if (nums.length >= 2) {
       quantity = nums[0];
-      unitPrice = nums[1];
-      totalAmount = Math.round(quantity * unitPrice * 100) / 100;
+      if (hasUnitPriceCue) {
+        unitPrice = nums[1];
+        totalAmount = Math.round(quantity * unitPrice * 100) / 100;
+      } else {
+        totalAmount = nums[1];
+        unitPrice = quantity > 0 ? Math.round((totalAmount / quantity) * 100) / 100 : totalAmount;
+      }
     } else if (nums.length === 1) {
       quantity = nums[0];
     } else {
