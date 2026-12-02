@@ -29,16 +29,17 @@ export default function LoginPage() {
     }
     setLoading(true);
     try {
+      const cleanEmail = email.trim();
       if (isSignUp) {
         const { error } = await supabase.auth.signUp({
-          email,
+          email: cleanEmail,
           password,
           options: { data: { business_name: businessName || 'My Business' } },
         });
         if (error) throw error;
         showToast(t.auth.checkEmail, 'success');
       } else {
-        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        const { error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
         if (error) throw error;
         await supabase.rpc('bootstrap_user_workspace', {
           p_org_name: businessName || 'My Business',
@@ -47,7 +48,8 @@ export default function LoginPage() {
         });
         setWorkspaceMode('supabase');
         refreshWorkspaceMode();
-        router.push('/dashboard');
+        router.refresh();
+        window.location.assign('/dashboard');
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : t.auth.authError, 'error');
