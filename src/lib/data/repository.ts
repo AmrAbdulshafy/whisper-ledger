@@ -34,21 +34,52 @@ export function getWorkspaceMode(): WorkspaceMode {
 export function setWorkspaceMode(mode: WorkspaceMode): void {
   if (typeof window === 'undefined') return;
   localStorage.setItem(DEMO_MODE_FLAG, mode);
+  if (mode === 'demo') clearSupabaseContextCache();
+}
+
+let cachedContextPromise: Promise<{
+  supabase: NonNullable<ReturnType<typeof createSupabaseBrowserClient>>;
+  userId: string;
+  organizationId: string;
+}> | null = null;
+let cachedContextAt = 0;
+
+export function clearSupabaseContextCache(): void {
+  cachedContextPromise = null;
+  cachedContextAt = 0;
 }
 
 async function getSupabaseContext() {
-  const supabase = createSupabaseBrowserClient();
-  if (!supabase) throw new Error('Supabase is not configured');
-  const { data: auth, error: authErr } = await supabase.auth.getUser();
-  if (authErr || !auth?.user) throw new Error('Not authenticated');
+  const now = Date.now();
+  if (cachedContextPromise && now - cachedContextAt < 5 * 60 * 1000) {
+    return cachedContextPromise;
+  }
 
-  const { data: orgId, error } = await supabase.rpc('bootstrap_user_workspace', {
-    p_org_name: 'My Business',
-    p_currency: 'EGP',
-    p_language: 'ar',
+  cachedContextAt = now;
+  cachedContextPromise = (async () => {
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase) throw new Error('Supabase is not configured');
+    const { data: sessionData } = await supabase.auth.getSession();
+    let userId = sessionData?.session?.user?.id ?? null;
+    if (!userId) {
+      const { data: auth, error: authErr } = await supabase.auth.getUser();
+      if (authErr || !auth?.user) throw new Error('Not authenticated');
+      userId = auth.user.id;
+    }
+
+    const { data: orgId, error } = await supabase.rpc('bootstrap_user_workspace', {
+      p_org_name: 'My Business',
+      p_currency: 'EGP',
+      p_language: 'ar',
+    });
+    if (error || !orgId) throw new Error(error?.message || 'Unable to resolve organization');
+    return { supabase, userId, organizationId: orgId as string };
+  })().catch((err) => {
+    clearSupabaseContextCache();
+    throw err;
   });
-  if (error || !orgId) throw new Error(error?.message || 'Unable to resolve organization');
-  return { supabase, userId: auth.user.id, organizationId: orgId as string };
+
+  return cachedContextPromise;
 }
 
 export const repository = {

@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import { motion } from 'framer-motion';
 import {
   ArrowLeftRight,
   BarChart3,
@@ -26,6 +27,7 @@ import {
 import { useApp } from '../providers/app-provider';
 import { Badge } from '../ui/primitives';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import { clearSupabaseContextCache } from '@/lib/data/repository';
 import { GlobalVoiceAssistant } from '../voice/GlobalVoiceAssistant';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -69,7 +71,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { href: '/settings', label: t.nav.settings, icon: Settings },
   ];
 
+  useEffect(() => {
+    ['/dashboard', '/voice', '/sales', '/products', '/customers', '/movements', '/expenses', '/ledger', '/reports', '/settings'].forEach(
+      (route) => router.prefetch(route)
+    );
+  }, [router]);
+
   const handleSignOut = async () => {
+    clearSupabaseContextCache();
     const supabase = createSupabaseBrowserClient();
     if (supabase) {
       await supabase.auth.signOut().catch(() => undefined);
@@ -223,7 +232,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         <main className="flex-1 p-4 md:p-8 pb-28 md:pb-10 max-w-6xl w-full mx-auto">
-          {children}
+          <motion.div
+            key={pathname}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.12, ease: 'easeOut' }}
+          >
+            {children}
+          </motion.div>
         </main>
       </div>
 

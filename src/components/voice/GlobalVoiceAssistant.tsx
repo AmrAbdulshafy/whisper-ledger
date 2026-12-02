@@ -9,6 +9,7 @@ import { repository } from '@/lib/data/repository';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { Customer, Product } from '@/lib/data/types';
 import { parseVoiceTranscript } from '@/lib/voice/parser';
+import { tryInstantClientParse } from '@/lib/voice/instant-parser';
 import { ExtractedTransaction } from '@/lib/voice/types';
 import {
   buildArabicFinalSummary,
@@ -181,22 +182,25 @@ export function GlobalVoiceAssistant() {
     setProcessing(true);
     setDoneMsg(null);
     try {
-      let parsedTx: ExtractedTransaction;
-      if (isOnline) {
-        const res = await fetch('/api/voice/extract', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            transcript: clean,
-            context: {
-              productNames: productsCacheRef.current.slice(0, 35).map((p) => p.name),
-              customerNames: customersCacheRef.current.slice(0, 35).map((c) => c.name),
-            },
-          }),
-        });
-        parsedTx = res.ok ? ((await res.json()) as ExtractedTransaction) : parseVoiceTranscript(clean);
-      } else {
-        parsedTx = parseVoiceTranscript(clean);
+      // Sub-second (< 2ms) local fast-path before hitting network AI
+      let parsedTx: ExtractedTransaction | null = tryInstantClientParse(clean);
+      if (!parsedTx) {
+        if (isOnline) {
+          const res = await fetch('/api/voice/extract', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              transcript: clean,
+              context: {
+                productNames: productsCacheRef.current.slice(0, 35).map((p) => p.name),
+                customerNames: customersCacheRef.current.slice(0, 35).map((c) => c.name),
+              },
+            }),
+          });
+          parsedTx = res.ok ? ((await res.json()) as ExtractedTransaction) : parseVoiceTranscript(clean);
+        } else {
+          parsedTx = parseVoiceTranscript(clean);
+        }
       }
 
       setActiveCard(parsedTx);
@@ -272,7 +276,7 @@ export function GlobalVoiceAssistant() {
       }
       latest = txt.trim();
       setTranscript(latest);
-      resetSilenceTimer(hasFinal ? 450 : 650);
+      resetSilenceTimer(hasFinal ? 250 : 450);
     };
     rec.onerror = (e) => {
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
