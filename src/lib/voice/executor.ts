@@ -146,8 +146,15 @@ export async function executeVoiceTransaction(params: {
   if (tx.intent === 'query_summary') {
     const today = new Date().toISOString().slice(0, 10);
     const metric = tx.queryMetric || 'overview';
-    if (metric === 'stock_level') {
+    if (metric === 'stock_level' || metric === 'low_stock') {
       const list = products.length ? products : await repository.listProducts();
+      if (metric === 'low_stock') {
+        const low = list.filter((p) => p.currentStock <= p.minStockThreshold);
+        if (low.length === 0) return { messageAr: 'كل الأصناف مخزونها ممتاز ولا يوجد نواقص حاليًا.' };
+        return {
+          messageAr: `النواقص (${low.length}): ${low.slice(0, 4).map((p) => `${p.name} (${p.currentStock})`).join(' | ')}`,
+        };
+      }
       const matched = tx.productName
         ? list.find((p) => p.name.toLowerCase().includes(tx.productName!.toLowerCase()))
         : null;
@@ -188,20 +195,48 @@ export async function executeVoiceTransaction(params: {
     };
   }
 
-  if (tx.intent === 'void_last_sale') {
+  if (tx.intent === 'void_last_sale' || tx.intent === 'void_sale') {
     const sales = await repository.listSales();
-    const lastActive = sales.find((s) => s.status === 'active');
-    if (!lastActive) throw new Error('لا توجد فواتير بيع نشطة لإلغائها.');
-    await repository.voidSale(lastActive.id, 'إلغاء صوتي عبر جن');
-    return { messageAr: `تم إلغاء آخر فاتورة بيع (${lastActive.total} ${tx.currency}) وعكس المخزون.` };
+    const active = sales.filter((s) => s.status === 'active');
+    const target =
+      (tx.customerName
+        ? active.find((s) => (s.customerName || '').toLowerCase().includes(tx.customerName!.toLowerCase()))
+        : null) ||
+      (tx.totalAmount ? active.find((s) => s.total === tx.totalAmount) : null) ||
+      active[0];
+    if (!target) throw new Error('لا توجد فاتورة بيع مطابقة لإلغائها.');
+    await repository.voidSale(target.id, 'إلغاء صوتي عبر جن');
+    return { messageAr: `تم إلغاء وحذف فاتورة البيع (${target.total} ${tx.currency}) وعكس المخزون.` };
   }
 
-  if (tx.intent === 'void_last_expense') {
+  if (tx.intent === 'void_last_expense' || tx.intent === 'void_expense') {
     const expenses = await repository.listExpenses();
-    const lastActive = expenses.find((e) => e.status === 'active');
-    if (!lastActive) throw new Error('لا توجد مصروفات نشطة لإلغائها.');
-    await repository.voidExpense(lastActive.id, 'إلغاء صوتي عبر جن');
-    return { messageAr: `تم إلغاء آخر مصروف (${lastActive.amount} ${tx.currency}).` };
+    const active = expenses.filter((e) => e.status === 'active');
+    const target =
+      (tx.description
+        ? active.find((e) => e.description.toLowerCase().includes(tx.description.toLowerCase()))
+        : null) ||
+      (tx.totalAmount ? active.find((e) => e.amount === tx.totalAmount) : null) ||
+      active[0];
+    if (!target) throw new Error('لا يوجد مصروف مطابق لحذفه.');
+    await repository.voidExpense(target.id, 'حذف صوتي عبر جن');
+    return { messageAr: `تم إلغاء وحذف المصروف "${target.description}" (${target.amount} ${tx.currency}).` };
+  }
+
+  if (tx.intent === 'update_expense') {
+    const expenses = await repository.listExpenses();
+    const active = expenses.filter((e) => e.status === 'active');
+    const target =
+      (tx.description
+        ? active.find((e) => e.description.toLowerCase().includes(tx.description.toLowerCase()))
+        : null) || active[0];
+    if (!target) throw new Error('لا يوجد مصروف لتعديله.');
+    await repository.updateExpense(target.id, {
+      amount: tx.totalAmount ?? undefined,
+      category: tx.expenseCategory ?? undefined,
+      description: tx.newName || undefined,
+    });
+    return { messageAr: `تم تعديل المصروف "${tx.newName || target.description}" بنجاح.` };
   }
 
   if (!isOnline && (tx.intent === 'sale' || tx.intent === 'expense')) {
@@ -247,9 +282,22 @@ export async function executeVoiceTransaction(params: {
       : null;
     if (!matched) throw new Error('لم يتم العثور على العميل المطلوب تعديله.');
     await repository.updateCustomer(matched.id, {
+      name: tx.newName ?? undefined,
       phone: tx.customerPhone ?? undefined,
+      email: tx.customerEmail ?? undefined,
+      address: tx.customerAddress ?? undefined,
     });
-    return { messageAr: `تم تحديث بيانات العميل "${matched.name}" بنجاح.` };
+    return { messageAr: `تم تحديث بيانات العميل "${tx.newName || matched.name}" بنجاح.` };
+  }
+
+  if (tx.intent === 'delete_customer') {
+    const customers = await repository.listCustomers();
+    const matched = tx.customerName
+      ? customers.find((c) => c.name.toLowerCase().includes(tx.customerName!.toLowerCase()))
+      : null;
+    if (!matched) throw new Error('لم يتم العثور على العميل المطلوب حذفه.');
+    await repository.archiveCustomer(matched.id);
+    return { messageAr: `تم حذف وأرشفة العميل "${matched.name}" بنجاح.` };
   }
 
   if (tx.intent === 'create_product') {
@@ -276,13 +324,29 @@ export async function executeVoiceTransaction(params: {
     if (!matchedProd) throw new Error('لم يتم العثور على المنتج المطلوب تعديله.');
     const nextPrice = tx.unitPrice ?? tx.totalAmount ?? undefined;
     await repository.updateProduct(matchedProd.id, {
+      name: tx.newName ?? undefined,
       sellingPrice: nextPrice,
       costPrice: tx.costPrice ?? undefined,
+      minStockThreshold: tx.minStockThreshold ?? undefined,
     });
-    return { messageAr: `تم تحديث سعر "${matchedProd.name}"${nextPrice !== undefined ? ` إلى ${nextPrice} ${tx.currency}` : ''} بنجاح.` };
+    return {
+      messageAr: `تم تعديل المنتج "${tx.newName || matchedProd.name}"${nextPrice !== undefined ? ` (السعر ${nextPrice} ${tx.currency})` : ''} بنجاح.`,
+    };
   }
 
-  if (tx.intent === 'stock_addition' || tx.intent === 'stock_deduction') {
+  if (tx.intent === 'delete_product') {
+    const list = products.length ? products : await repository.listProducts();
+    const matchedProd =
+      list.find((p) => p.id === selectedProductId) ||
+      list.find((p) =>
+        tx.productName ? p.name.toLowerCase().includes(tx.productName.toLowerCase()) : false
+      );
+    if (!matchedProd) throw new Error('لم يتم العثور على المنتج المطلوب حذفه.');
+    await repository.archiveProduct(matchedProd.id);
+    return { messageAr: `تم حذف وأرشفة المنتج "${matchedProd.name}" بنجاح.` };
+  }
+
+  if (tx.intent === 'stock_addition' || tx.intent === 'stock_deduction' || tx.intent === 'stock_set') {
     const list = products.length ? products : await repository.listProducts();
     const matchedProd =
       list.find((p) => p.id === selectedProductId) ||
@@ -291,6 +355,17 @@ export async function executeVoiceTransaction(params: {
       );
     if (!matchedProd) {
       throw new Error('لم يتم العثور على المنتج في المخزون — اختر المنتج أولاً أو أنشئه.');
+    }
+    if (tx.intent === 'stock_set' && tx.targetStock !== null && tx.targetStock !== undefined) {
+      const delta = tx.targetStock - matchedProd.currentStock;
+      if (delta === 0) return { messageAr: `مخزون "${matchedProd.name}" بالفعل ${tx.targetStock}.` };
+      await repository.adjustStock(
+        matchedProd.id,
+        delta > 0 ? 'addition' : 'reduction',
+        Math.abs(delta),
+        tx.description || tx.rawTranscript
+      );
+      return { messageAr: `تم ضبط مخزون "${matchedProd.name}" ليصبح ${tx.targetStock} وحدة.` };
     }
     const qty = tx.quantity ?? 1;
     const mode = tx.intent === 'stock_deduction' ? 'reduction' : 'addition';
@@ -344,4 +419,40 @@ export async function executeVoiceTransaction(params: {
   });
 
   return { messageAr: `تم اعتماد وتسجيل فاتورة البيع (${total} ${tx.currency}) بنجاح.` };
+}
+
+export async function executeAgentPlan(params: {
+  tx: ExtractedTransaction;
+  products?: Product[];
+  selectedProductId?: string;
+  isOnline: boolean;
+  ui?: VoiceUiControls;
+  navigate?: (route: string) => void;
+}): Promise<{ messages: string[]; combinedMessageAr: string }> {
+  const steps = params.tx.actions && params.tx.actions.length > 0 ? params.tx.actions : [params.tx];
+  const messages: string[] = [];
+
+  for (const step of steps) {
+    if (step.intent === 'unknown' || step.intent === 'approve' || step.intent === 'cancel') {
+      continue;
+    }
+    if (step.intent === 'navigate' && step.targetRoute) {
+      params.navigate?.(step.targetRoute);
+      messages.push(step.actionSummaryAr || `تم الانتقال إلى ${step.targetRoute}`);
+      continue;
+    }
+    const res = await executeVoiceTransaction({
+      tx: step,
+      products: params.products,
+      selectedProductId: params.selectedProductId,
+      isOnline: params.isOnline,
+      ui: params.ui,
+    });
+    messages.push(res.messageAr);
+  }
+
+  return {
+    messages,
+    combinedMessageAr: messages.join(' • ') || params.tx.replyAr || 'تم التنفيذ بنجاح.',
+  };
 }

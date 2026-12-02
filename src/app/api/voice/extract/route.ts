@@ -12,7 +12,48 @@ const requestSchema = z
       .object({
         productNames: z.array(z.string()).max(60).optional(),
         customerNames: z.array(z.string()).max(60).optional(),
+        products: z
+          .array(
+            z.object({
+              name: z.string(),
+              price: z.number().optional(),
+              stock: z.number().optional(),
+            })
+          )
+          .max(40)
+          .optional(),
+        customers: z
+          .array(
+            z.object({
+              name: z.string(),
+              balance: z.number().optional(),
+            })
+          )
+          .max(40)
+          .optional(),
+        recentSales: z
+          .array(
+            z.object({
+              customer: z.string().nullable().optional(),
+              total: z.number(),
+              date: z.string().optional(),
+            })
+          )
+          .max(8)
+          .optional(),
+        recentExpenses: z
+          .array(
+            z.object({
+              desc: z.string(),
+              amount: z.number(),
+              category: z.string().optional(),
+            })
+          )
+          .max(8)
+          .optional(),
         currentPath: z.string().optional(),
+        currency: z.string().optional(),
+        theme: z.string().optional(),
       })
       .optional(),
   })
@@ -47,18 +88,24 @@ function detectDeterministicNavigation(transcript: string): { route: string; lab
   return null;
 }
 
-const aiOutputSchema = z.object({
+const agentActionSchema = z.object({
   intent: z.enum([
     'sale',
     'expense',
-    'stock_addition',
-    'stock_deduction',
-    'create_customer',
-    'update_customer',
-    'create_product',
-    'update_product',
+    'update_expense',
+    'void_sale',
+    'void_expense',
     'void_last_sale',
     'void_last_expense',
+    'stock_addition',
+    'stock_deduction',
+    'stock_set',
+    'create_customer',
+    'update_customer',
+    'delete_customer',
+    'create_product',
+    'update_product',
+    'delete_product',
     'query_summary',
     'toggle_theme',
     'change_language',
@@ -71,7 +118,10 @@ const aiOutputSchema = z.object({
   ]),
   targetRoute: z.string().nullable().default(null),
   productName: z.string().nullable().default(null),
+  newName: z.string().nullable().default(null),
   quantity: z.number().positive().nullable().default(null),
+  targetStock: z.number().nonnegative().nullable().default(null),
+  minStockThreshold: z.number().nonnegative().nullable().default(null),
   unitPrice: z.number().nonnegative().nullable().default(null),
   costPrice: z.number().nonnegative().nullable().default(null),
   discount: z.number().nonnegative().nullable().default(null),
@@ -79,6 +129,8 @@ const aiOutputSchema = z.object({
   paidAmount: z.number().nonnegative().nullable().default(null),
   customerName: z.string().nullable().default(null),
   customerPhone: z.string().nullable().default(null),
+  customerEmail: z.string().nullable().default(null),
+  customerAddress: z.string().nullable().default(null),
   expenseCategory: z
     .enum([
       'rent',
@@ -99,16 +151,20 @@ const aiOutputSchema = z.object({
   currency: z.string().default('EGP'),
   description: z.string().default(''),
   actionSummaryAr: z.string().nullable().default(null),
-  heardText: z.string().nullable().default(null),
   targetTheme: z.enum(['dark', 'light', 'toggle']).nullable().default(null),
   targetLanguage: z.enum(['ar', 'en']).nullable().default(null),
   businessName: z.string().nullable().default(null),
   queryMetric: z
-    .enum(['sales_today', 'expenses_today', 'profit_today', 'stock_level', 'debts', 'overview'])
+    .enum(['sales_today', 'expenses_today', 'profit_today', 'stock_level', 'debts', 'low_stock', 'overview'])
     .nullable()
     .default(null),
-  confidence: z.number().min(0).max(1).default(0.85),
-  missingFields: z.array(z.string()).default([]),
+});
+
+const aiAgentResponseSchema = z.object({
+  heardText: z.string().nullable().default(null),
+  replyAr: z.string().nullable().default(null),
+  confidence: z.number().min(0).max(1).default(0.9),
+  actions: z.array(agentActionSchema).min(1).max(5),
 });
 
 export async function POST(req: NextRequest) {
@@ -206,27 +262,42 @@ export async function POST(req: NextRequest) {
     }
 
     const candidateModels = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
-    const catalogHint =
-      context?.productNames?.length || context?.customerNames?.length
-        ? `\nKnown store products: ${JSON.stringify(context.productNames ?? [])}\nKnown store customers: ${JSON.stringify(context.customerNames ?? [])}\nMatch any product or customer name to the closest known item/customer above.`
-        : '';
-    const prompt = `You are "جن" (Jinn), an ultra-fast Egyptian Colloquial Arabic (عامية مصرية) ERP assistant with FULL control over Whisper Ledger.
-${audioBase64 ? 'Listen directly to the attached Egyptian Arabic audio. Put the clean spoken Arabic command in "heardText" (strip wake words "يا جن"/"جن" and trailing triggers "نفذ"/"سجل"/"تم"). If silent/noise/unclear, return intent="unknown", heardText="", confidence=0.' : `Command: """${transcript}"""`}
-Understand Egyptian slang, spoken numbers (اتنين=2, ميتين=200, خمسمية=500, ألف ونص=1500, باكو/تلات تلاف=3000), and mixed Arabic/English words.${catalogHint}
-Return ONLY valid JSON:
-{"intent":"sale|expense|stock_addition|stock_deduction|create_customer|update_customer|create_product|update_product|void_last_sale|void_last_expense|query_summary|toggle_theme|change_language|update_settings|sync_data|navigate|approve|cancel|unknown","targetRoute":"/dashboard|/sales|/products|/customers|/movements|/expenses|/ledger|/reports|/settings|/voice|null","productName":string|null,"quantity":number|null,"unitPrice":number|null,"costPrice":number|null,"discount":number|null,"totalAmount":number|null,"paidAmount":number|null,"customerName":string|null,"customerPhone":string|null,"expenseCategory":"rent|salaries|transportation|utilities|purchases|marketing|maintenance|food|other"|null,"paymentMethod":"cash|card|wallet|bank|credit|other","currency":"EGP|SAR|USD","description":string,"actionSummaryAr":string,"heardText":string|null,"targetTheme":"dark|light|toggle|null","targetLanguage":"ar|en|null","businessName":string|null,"queryMetric":"sales_today|expenses_today|profit_today|stock_level|debts|overview|null","confidence":number,"missingFields":string[]}
+    const liveStateLines: string[] = [];
+    if (context?.products?.length) {
+      liveStateLines.push(`Products(name,price,stock): ${JSON.stringify(context.products)}`);
+    } else if (context?.productNames?.length) {
+      liveStateLines.push(`Products: ${JSON.stringify(context.productNames)}`);
+    }
+    if (context?.customers?.length) {
+      liveStateLines.push(`Customers(name,balance): ${JSON.stringify(context.customers)}`);
+    } else if (context?.customerNames?.length) {
+      liveStateLines.push(`Customers: ${JSON.stringify(context.customerNames)}`);
+    }
+    if (context?.recentSales?.length) {
+      liveStateLines.push(`RecentSales: ${JSON.stringify(context.recentSales)}`);
+    }
+    if (context?.recentExpenses?.length) {
+      liveStateLines.push(`RecentExpenses: ${JSON.stringify(context.recentExpenses)}`);
+    }
+    if (context?.currentPath || context?.currency || context?.theme) {
+      liveStateLines.push(`AppState: path=${context.currentPath || '/'}, currency=${context.currency || 'EGP'}, theme=${context.theme || 'dark'}`);
+    }
+    const catalogHint = liveStateLines.length ? `\nLIVE STORE CONTEXT:\n${liveStateLines.join('\n')}` : '';
 
-Egyptian Arabic full-system rules:
-- Sales ("بعت", "طلعت فاتورة", "عملت أوردر", "حاسبني"): intent="sale". Support discount ("وعملتله خصم كذا" => discount). Credit ("شكك/آجل/ع النوتة/مدفعش") => paymentMethod="credit", paidAmount=0. Wallet ("فودافون كاش") => "wallet". Instapay/bank ("انستا باي/تحويل") => "bank". Card ("فيزا/كارت") => "card". Partial ("دفع كذا والباقي عليه") => set paidAmount.
-- Void/Cancel last ("الغي آخر فاتورة", "امسح آخر بيعة", "رجع الفاتورة"): intent="void_last_sale". ("الغي آخر مصروف", "امسح آخر مصروف"): intent="void_last_expense".
-- Expenses ("صرفت", "دفعت إيجار/كهرباء/مواصلات/بنزين/غدا/مرتب"): intent="expense".
-- Stock ("زودت المخزون/جالي بضاعة/دخلت المخزن"): intent="stock_addition". ("خصم من المخزون/تالف/عجز/طلع من المخزن"): intent="stock_deduction".
-- Products ("ضيف صنف/منتج جديد"): intent="create_product". ("عدل سعر [منتج] لـ [سعر]" / "غيّر سعر"): intent="update_product".
-- Customers ("ضيف عميل/زبون"): intent="create_customer". ("عدل رقم [عميل]"): intent="update_customer".
-- Business Queries ("بعت بكام النهاردة", "مبيعات اليوم كام"): intent="query_summary", queryMetric="sales_today". ("مصاريف النهاردة كام"): queryMetric="expenses_today". ("كسبت كام النهاردة", "الأرباح"): queryMetric="profit_today". ("فاضل كام من [منتج]", "مخزون [منتج]"): queryMetric="stock_level". ("مين عليه فلوس", "الآجل كام"): queryMetric="debts". ("ملخص اليوم", "التقرير السريع"): queryMetric="overview".
-- UI & Settings ("شغل الدارك مود/الوضع الليلي"): intent="toggle_theme", targetTheme="dark". ("شغل اللايت مود/الوضع الفاتح"): targetTheme="light". ("اقلب المظهر"): targetTheme="toggle". ("حول إنجليزي"): intent="change_language", targetLanguage="en". ("رجع عربي"): targetLanguage="ar". ("غيّر اسم المحل لـ...", "خلي العملة ريال/دولار/جنيه"): intent="update_settings". ("زامن البيانات"): intent="sync_data".
-- Navigation ("افتح/وديني/وريني/خش على..."): intent="navigate" with targetRoute.
-- Always write concise Arabic actionSummaryAr.`;
+    const prompt = `You are "جن" (Jinn), a hyper-intelligent Egyptian Colloquial Arabic (عامية مصرية) AI Agent with FULL CRUD control over Whisper Ledger ERP.
+${audioBase64 ? 'Listen directly to the attached Egyptian Arabic audio. Transcribe clean command in "heardText" (strip "يا جن"/"جن" and trailing "نفذ"/"سجل"/"تم"). If silent/noise/unclear, return actions=[{"intent":"unknown"}], heardText="", confidence=0.' : `Command: """${transcript}"""`}
+Understand Egyptian slang, spoken numbers (اتنين=2, ميتين=200, خمسمية=500, ألف ونص=1500, باكو/تلات تلاف=3000), compound multi-step commands ("ضيف عميل كذا وبعتله كذا وبعدين افتح كذا" => multiple items in actions[]), and mixed Arabic/English names.${catalogHint}
+
+Return ONLY valid JSON:
+{"heardText":string|null,"replyAr":string,"confidence":number,"actions":[{"intent":"sale|expense|update_expense|void_sale|void_expense|void_last_sale|void_last_expense|stock_addition|stock_deduction|stock_set|create_customer|update_customer|delete_customer|create_product|update_product|delete_product|query_summary|toggle_theme|change_language|update_settings|sync_data|navigate|approve|cancel|unknown","targetRoute":"/dashboard|/sales|/products|/customers|/movements|/expenses|/ledger|/reports|/settings|/voice|null","productName":string|null,"newName":string|null,"quantity":number|null,"targetStock":number|null,"minStockThreshold":number|null,"unitPrice":number|null,"costPrice":number|null,"discount":number|null,"totalAmount":number|null,"paidAmount":number|null,"customerName":string|null,"customerPhone":string|null,"customerEmail":string|null,"customerAddress":string|null,"expenseCategory":"rent|salaries|transportation|utilities|purchases|marketing|maintenance|food|other"|null,"paymentMethod":"cash|card|wallet|bank|credit|other","currency":"EGP|SAR|USD","description":string,"actionSummaryAr":string,"targetTheme":"dark|light|toggle|null","targetLanguage":"ar|en|null","businessName":string|null,"queryMetric":"sales_today|expenses_today|profit_today|stock_level|debts|low_stock|overview|null"}]}
+
+Full-System Agent Rules:
+- ADD: "sale" (use unitPrice from LIVE STORE CONTEXT if user didn't say price; support discount, credit/آجل/شكك=>paidAmount=0, wallet/فودافون كاش, bank/انستا باي, card/فيزا, partial payment), "expense", "create_product", "create_customer", "stock_addition".
+- EDIT: "update_product" (productName + newName/unitPrice/costPrice/minStockThreshold), "update_customer" (customerName + newName/customerPhone/customerEmail/customerAddress), "update_expense" (description/totalAmount/expenseCategory), "stock_set" ("خلي مخزون X يبقى 10" => targetStock=10), "stock_deduction" ("خصم/تالف").
+- DELETE / VOID: "delete_product" ("امسح/احذف منتج X"), "delete_customer" ("امسح/احذف عميل X"), "void_sale" (void matching customer/amount or latest if unspecified), "void_last_sale" ("الغي آخر فاتورة"), "void_expense" (matching description/amount), "void_last_expense" ("الغي آخر مصروف").
+- QUERY: "query_summary" (sales_today, expenses_today, profit_today, stock_level, debts, low_stock, overview).
+- SYSTEM / UI: "toggle_theme", "change_language", "update_settings" (businessName, currency), "sync_data", "navigate".
+- Write "replyAr" in smart, friendly Egyptian Arabic summarizing what you are executing.`;
 
     const parts: Array<Record<string, unknown>> = [{ text: prompt }];
     if (audioBase64) {
@@ -251,8 +322,8 @@ Egyptian Arabic full-system rules:
             contents: [{ parts }],
             generationConfig: {
               responseMimeType: 'application/json',
-              temperature: 0,
-              maxOutputTokens: 240,
+              temperature: 0.1,
+              maxOutputTokens: 450,
             },
           }),
         }
@@ -274,69 +345,87 @@ Egyptian Arabic full-system rules:
       return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }
 
-    const validated = aiOutputSchema.safeParse(JSON.parse(rawText));
+    const validated = aiAgentResponseSchema.safeParse(JSON.parse(rawText));
     if (!validated.success) {
       return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }
 
-    const v = validated.data;
-    const rawTotal =
-      v.quantity && v.unitPrice !== null
-        ? Math.round(v.quantity * v.unitPrice * 100) / 100
-        : v.totalAmount;
-    const discount = v.discount ?? 0;
-    const total = rawTotal !== null ? Math.max(0, Math.round((rawTotal - discount) * 100) / 100) : null;
-    const paid = total !== null && v.paidAmount !== null ? Math.min(v.paidAmount, total) : v.paidAmount;
-    const remaining =
-      total !== null && paid !== null ? Math.max(0, Math.round((total - paid) * 100) / 100) : null;
+    const { heardText, replyAr, confidence, actions } = validated.data;
+    const cleanHeard = heardText || transcript;
+    const today = new Date().toISOString().slice(0, 10);
 
-    const txType =
-      v.intent === 'expense' || v.intent === 'void_last_expense'
-        ? 'expense'
-        : v.intent === 'stock_addition' || v.intent === 'stock_deduction'
-          ? 'stock_movement'
-          : v.intent === 'create_customer' || v.intent === 'update_customer'
-            ? 'customer'
-            : v.intent === 'create_product' || v.intent === 'update_product'
-              ? 'product'
-              : v.intent === 'navigate'
-                ? 'navigation'
-                : v.intent === 'query_summary'
-                  ? 'query'
-                  : v.intent === 'toggle_theme' || v.intent === 'change_language' || v.intent === 'update_settings' || v.intent === 'sync_data'
-                    ? 'settings'
-                    : v.intent === 'approve' || v.intent === 'cancel'
-                      ? 'control'
-                      : 'sale';
+    const mapAction = (v: z.infer<typeof agentActionSchema>) => {
+      const rawTotal =
+        v.quantity && v.unitPrice !== null
+          ? Math.round(v.quantity * v.unitPrice * 100) / 100
+          : v.totalAmount;
+      const discount = v.discount ?? 0;
+      const total = rawTotal !== null ? Math.max(0, Math.round((rawTotal - discount) * 100) / 100) : null;
+      const paid = total !== null && v.paidAmount !== null ? Math.min(v.paidAmount, total) : v.paidAmount;
+      const remaining =
+        total !== null && paid !== null ? Math.max(0, Math.round((total - paid) * 100) / 100) : null;
 
+      const txType =
+        v.intent === 'expense' || v.intent === 'update_expense' || v.intent === 'void_expense' || v.intent === 'void_last_expense'
+          ? 'expense'
+          : v.intent === 'stock_addition' || v.intent === 'stock_deduction' || v.intent === 'stock_set'
+            ? 'stock_movement'
+            : v.intent === 'create_customer' || v.intent === 'update_customer' || v.intent === 'delete_customer'
+              ? 'customer'
+              : v.intent === 'create_product' || v.intent === 'update_product' || v.intent === 'delete_product'
+                ? 'product'
+                : v.intent === 'navigate'
+                  ? 'navigation'
+                  : v.intent === 'query_summary'
+                    ? 'query'
+                    : v.intent === 'toggle_theme' || v.intent === 'change_language' || v.intent === 'update_settings' || v.intent === 'sync_data'
+                      ? 'settings'
+                      : v.intent === 'approve' || v.intent === 'cancel'
+                        ? 'control'
+                        : 'sale';
+
+      return {
+        intent: v.intent,
+        transactionType: txType,
+        targetRoute: v.targetRoute,
+        productName: v.productName,
+        newName: v.newName,
+        quantity: v.quantity,
+        targetStock: v.targetStock,
+        minStockThreshold: v.minStockThreshold,
+        unitPrice: v.unitPrice,
+        costPrice: v.costPrice,
+        discount: v.discount,
+        totalAmount: total,
+        paidAmount: paid,
+        remainingAmount: remaining,
+        customerName: v.customerName,
+        customerPhone: v.customerPhone,
+        customerEmail: v.customerEmail,
+        customerAddress: v.customerAddress,
+        expenseCategory: v.expenseCategory,
+        paymentMethod: v.paymentMethod,
+        currency: v.currency,
+        date: today,
+        description: v.description || cleanHeard,
+        actionSummaryAr: v.actionSummaryAr,
+        targetTheme: v.targetTheme,
+        targetLanguage: v.targetLanguage,
+        businessName: v.businessName,
+        queryMetric: v.queryMetric,
+        confidence,
+        missingFields: [],
+        rawTranscript: cleanHeard,
+        extractionMode: 'ai' as const,
+      };
+    };
+
+    const mappedActions = actions.map(mapAction);
+    const primary = mappedActions[0];
     return NextResponse.json({
-      intent: v.intent,
-      transactionType: txType,
-      targetRoute: v.targetRoute,
-      productName: v.productName,
-      quantity: v.quantity,
-      unitPrice: v.unitPrice,
-      costPrice: v.costPrice,
-      discount: v.discount,
-      totalAmount: total,
-      paidAmount: paid,
-      remainingAmount: remaining,
-      customerName: v.customerName,
-      customerPhone: v.customerPhone,
-      expenseCategory: v.expenseCategory,
-      paymentMethod: v.paymentMethod,
-      currency: v.currency,
-      date: new Date().toISOString().slice(0, 10),
-      description: v.description || v.heardText || transcript,
-      actionSummaryAr: v.actionSummaryAr,
-      targetTheme: v.targetTheme,
-      targetLanguage: v.targetLanguage,
-      businessName: v.businessName,
-      queryMetric: v.queryMetric,
-      confidence: v.confidence,
-      missingFields: v.missingFields,
-      rawTranscript: v.heardText || transcript,
-      extractionMode: 'ai',
+      ...primary,
+      actions: mappedActions,
+      replyAr,
     });
   } catch {
     return NextResponse.json({ error: 'تعذر معالجة الأمر الصوتي' }, { status: 500 });

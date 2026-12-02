@@ -8,11 +8,11 @@ import { Badge, Button, Card } from '@/components/ui/primitives';
 import { VoiceOrbOverlay } from '@/components/voice/VoiceOrbOverlay';
 import { repository } from '@/lib/data/repository';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
-import { Customer, Product } from '@/lib/data/types';
+import { Customer, Expense, Product, Sale } from '@/lib/data/types';
 import { ExtractedTransaction } from '@/lib/voice/types';
 import {
   buildArabicFinalSummary,
-  executeVoiceTransaction,
+  executeAgentPlan,
   isApprovalUtterance,
   isCancelUtterance,
 } from '@/lib/voice/executor';
@@ -28,7 +28,7 @@ const MAX_VOICE_SECONDS = 15;
 const SILENCE_FINISH_MS = 1500;
 const SPEECH_RMS_THRESHOLD = 0.026;
 
-function canAutoExecute(tx: ExtractedTransaction): boolean {
+function canExecuteSingle(tx: ExtractedTransaction): boolean {
   if (tx.intent === 'navigate') return Boolean(tx.targetRoute);
   if (
     tx.intent === 'query_summary' ||
@@ -37,7 +37,10 @@ function canAutoExecute(tx: ExtractedTransaction): boolean {
     tx.intent === 'update_settings' ||
     tx.intent === 'sync_data' ||
     tx.intent === 'void_last_sale' ||
-    tx.intent === 'void_last_expense'
+    tx.intent === 'void_last_expense' ||
+    tx.intent === 'void_sale' ||
+    tx.intent === 'void_expense' ||
+    tx.intent === 'update_expense'
   ) {
     return true;
   }
@@ -45,16 +48,21 @@ function canAutoExecute(tx: ExtractedTransaction): boolean {
     return (tx.totalAmount ?? 0) > 0 || Boolean((tx.productName || '').trim() && (tx.quantity ?? 0) > 0);
   }
   if (tx.intent === 'expense') return (tx.totalAmount ?? 0) > 0;
-  if (tx.intent === 'create_customer' || tx.intent === 'update_customer') {
+  if (tx.intent === 'create_customer' || tx.intent === 'update_customer' || tx.intent === 'delete_customer') {
     return Boolean((tx.customerName || '').trim());
   }
-  if (tx.intent === 'create_product' || tx.intent === 'update_product') {
+  if (tx.intent === 'create_product' || tx.intent === 'update_product' || tx.intent === 'delete_product') {
     return Boolean((tx.productName || '').trim());
   }
-  if (tx.intent === 'stock_addition' || tx.intent === 'stock_deduction') {
-    return Boolean((tx.productName || '').trim()) && (tx.quantity ?? 0) > 0;
+  if (tx.intent === 'stock_addition' || tx.intent === 'stock_deduction' || tx.intent === 'stock_set') {
+    return Boolean((tx.productName || '').trim()) && ((tx.quantity ?? 0) > 0 || (tx.targetStock ?? -1) >= 0);
   }
   return false;
+}
+
+function canAutoExecute(tx: ExtractedTransaction): boolean {
+  const list = tx.actions && tx.actions.length > 0 ? tx.actions : [tx];
+  return list.some(canExecuteSingle);
 }
 
 function pickSupportedAudioMime(): string {
@@ -87,6 +95,7 @@ export function GlobalVoiceAssistant() {
     showToast,
     refreshWorkspaceMode,
     resolvedTheme,
+    currency,
     setTheme,
     setLanguage,
     setCurrency,
@@ -124,6 +133,8 @@ export function GlobalVoiceAssistant() {
   const pendingRef = useRef<ExtractedTransaction | null>(null);
   const productsCacheRef = useRef<Product[]>([]);
   const customersCacheRef = useRef<Customer[]>([]);
+  const salesCacheRef = useRef<Sale[]>([]);
+  const expensesCacheRef = useRef<Expense[]>([]);
 
   pendingRef.current = pendingTx;
 
@@ -131,6 +142,8 @@ export function GlobalVoiceAssistant() {
     void Promise.all([
       repository.listProducts().then((p) => { productsCacheRef.current = p; }).catch(() => {}),
       repository.listCustomers().then((c) => { customersCacheRef.current = c; }).catch(() => {}),
+      repository.listSales().then((s) => { salesCacheRef.current = s.filter((x) => x.status === 'active').slice(0, 6); }).catch(() => {}),
+      repository.listExpenses().then((e) => { expensesCacheRef.current = e.filter((x) => x.status === 'active').slice(0, 6); }).catch(() => {}),
       fetch('/api/voice/extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -166,30 +179,25 @@ export function GlobalVoiceAssistant() {
   const approveAndRun = async (txToRun: ExtractedTransaction) => {
     setExecuting(true);
     try {
-      let message = '';
-      if (txToRun.intent === 'navigate' && txToRun.targetRoute) {
-        router.push(txToRun.targetRoute);
-        message = txToRun.actionSummaryAr || `تم الانتقال إلى ${txToRun.targetRoute}`;
-      } else {
-        const res = await executeVoiceTransaction({
-          tx: txToRun,
-          isOnline,
-          products: productsCacheRef.current,
-          ui: {
-            resolvedTheme,
-            setTheme,
-            setLanguage,
-            setCurrency,
-            syncOfflineDrafts,
-          },
-        });
-        message = res.messageAr;
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('wl-data-updated'));
-        }
-        preloadCatalog();
-        void refreshWorkspaceMode();
+      const planRes = await executeAgentPlan({
+        tx: txToRun,
+        isOnline,
+        products: productsCacheRef.current,
+        navigate: (route) => router.push(route),
+        ui: {
+          resolvedTheme,
+          setTheme,
+          setLanguage,
+          setCurrency,
+          syncOfflineDrafts,
+        },
+      });
+      const message = planRes.combinedMessageAr;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('wl-data-updated'));
       }
+      preloadCatalog();
+      void refreshWorkspaceMode();
 
       const now = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
       setDoneMsg(message);
@@ -228,9 +236,28 @@ export function GlobalVoiceAssistant() {
           audioBase64,
           audioMimeType: mimeType || 'audio/webm',
           context: {
-            productNames: productsCacheRef.current.slice(0, 40).map((p) => p.name),
-            customerNames: customersCacheRef.current.slice(0, 40).map((c) => c.name),
+            products: productsCacheRef.current.slice(0, 35).map((p) => ({
+              name: p.name,
+              price: p.sellingPrice,
+              stock: p.currentStock,
+            })),
+            customers: customersCacheRef.current.slice(0, 35).map((c) => ({
+              name: c.name,
+              balance: c.outstandingBalance,
+            })),
+            recentSales: salesCacheRef.current.slice(0, 5).map((s) => ({
+              customer: s.customerName,
+              total: s.total,
+              date: s.saleDate,
+            })),
+            recentExpenses: expensesCacheRef.current.slice(0, 5).map((e) => ({
+              desc: e.description,
+              amount: e.amount,
+              category: e.category,
+            })),
             currentPath: pathname,
+            currency,
+            theme: resolvedTheme,
           },
         }),
       });
