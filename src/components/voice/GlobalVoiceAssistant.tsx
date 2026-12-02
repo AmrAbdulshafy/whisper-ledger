@@ -10,6 +10,7 @@ import { repository } from '@/lib/data/repository';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { Customer, Expense, Product, Sale } from '@/lib/data/types';
 import { ExtractedTransaction } from '@/lib/voice/types';
+import { encodeWav16kMono } from '@/lib/voice/wav-recorder';
 import {
   buildArabicFinalSummary,
   executeAgentPlan,
@@ -65,15 +66,6 @@ function canAutoExecute(tx: ExtractedTransaction): boolean {
   return list.some(canExecuteSingle);
 }
 
-function pickSupportedAudioMime(): string {
-  if (typeof MediaRecorder === 'undefined') return 'audio/webm';
-  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
-  for (const m of candidates) {
-    if (MediaRecorder.isTypeSupported(m)) return m;
-  }
-  return '';
-}
-
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -119,8 +111,9 @@ export function GlobalVoiceAssistant() {
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<BlobPart[]>([]);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
+  const pcmChunksRef = useRef<Float32Array[]>([]);
   const rafRef = useRef<number | null>(null);
   const secIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -315,32 +308,22 @@ export function GlobalVoiceAssistant() {
       clearInterval(secIntervalRef.current);
       secIntervalRef.current = null;
     }
-    const rec = recorderRef.current;
-    if (rec && rec.state !== 'inactive') {
-      try {
-        rec.stop();
-      } catch {}
+    const chunks = pcmChunksRef.current;
+    pcmChunksRef.current = [];
+    const sampleRate = audioCtxRef.current?.sampleRate || 44100;
+    if (chunks.length === 0) {
+      setOrbOpen(false);
+      return;
     }
+    const wavBlob = encodeWav16kMono(chunks, sampleRate);
+    void processRecordedAudio(wavBlob, 'audio/wav');
   };
 
   const startActiveRecording = () => {
     const stream = streamRef.current;
     if (!stream || recordingRef.current || processingRef.current || !armedRef.current) return;
 
-    const mimeType = pickSupportedAudioMime();
-    let rec: MediaRecorder;
-    try {
-      rec = mimeType
-        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 16000 })
-        : new MediaRecorder(stream, { audioBitsPerSecond: 16000 });
-    } catch {
-      try {
-        rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      } catch {
-        rec = new MediaRecorder(stream);
-      }
-    }
-    chunksRef.current = [];
+    pcmChunksRef.current = [];
     hasSpokenRef.current = false;
     recordStartedAtRef.current = Date.now();
     lastVoiceAtRef.current = Date.now();
@@ -349,22 +332,6 @@ export function GlobalVoiceAssistant() {
     setOrbOpen(true);
     setRecording(true);
     recordingRef.current = true;
-
-    rec.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) {
-        chunksRef.current.push(ev.data);
-      }
-    };
-
-    rec.onstop = () => {
-      const finalMime = rec.mimeType || mimeType || 'audio/webm';
-      const blob = new Blob(chunksRef.current, { type: finalMime });
-      chunksRef.current = [];
-      void processRecordedAudio(blob, finalMime);
-    };
-
-    recorderRef.current = rec;
-    rec.start(250);
 
     if (secIntervalRef.current) clearInterval(secIntervalRef.current);
     secIntervalRef.current = setInterval(() => {
@@ -439,8 +406,23 @@ export function GlobalVoiceAssistant() {
       analyser.fftSize = 512;
       source.connect(analyser);
 
+      // Capture raw PCM safely for 16kHz WAV (works on all browsers & accepted by Gemini)
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const silentGain = ctx.createGain();
+      silentGain.gain.value = 0;
+      processor.onaudioprocess = (ev) => {
+        if (!recordingRef.current) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        pcmChunksRef.current.push(new Float32Array(input));
+      };
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(ctx.destination);
+
       audioCtxRef.current = ctx;
       analyserRef.current = analyser;
+      processorRef.current = processor;
+      silentGainRef.current = silentGain;
       armedRef.current = true;
       setArmed(true);
       setDoneMsg(null);
@@ -465,11 +447,13 @@ export function GlobalVoiceAssistant() {
 
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     if (secIntervalRef.current) clearInterval(secIntervalRef.current);
+    pcmChunksRef.current = [];
     try {
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        recorderRef.current.stop();
-      }
+      processorRef.current?.disconnect();
+      silentGainRef.current?.disconnect();
     } catch {}
+    processorRef.current = null;
+    silentGainRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     void audioCtxRef.current?.close().catch(() => {});

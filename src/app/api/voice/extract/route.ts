@@ -338,10 +338,16 @@ Full-System Agent Rules:
     }
 
     if (!data) {
+      if (audioBase64) {
+        return NextResponse.json({ error: 'تعذر تحليل الصوت عبر الذكاء الاصطناعي' }, { status: 502 });
+      }
       return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }
     const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!rawText) {
+      if (audioBase64) {
+        return NextResponse.json({ error: 'لم يرد الذكاء الاصطناعي بنتيجة' }, { status: 502 });
+      }
       return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }
 
