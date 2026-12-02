@@ -518,7 +518,7 @@ export const repository = {
       return demoStore.createExpense({ ...input, idempotencyKey });
     }
 
-    const { supabase, userId, organizationId } = await getSupabaseContext();
+    const { supabase, organizationId } = await getSupabaseContext();
 
     const { data: rpcExpenseId, error: rpcErr } = await supabase.rpc('create_expense_atomic', {
       p_organization_id: organizationId,
@@ -533,67 +533,22 @@ export const repository = {
       p_idempotency_key: idempotencyKey,
     });
 
-    if (!rpcErr && rpcExpenseId) {
-      return {
-        id: String(rpcExpenseId),
-        amount: input.amount,
-        category: input.category,
-        description: input.description,
-        paymentMethod: input.paymentMethod,
-        account: input.account,
-        expenseDate: input.expenseDate ?? new Date().toISOString(),
-        notes: input.notes ?? null,
-        source: input.source ?? 'manual',
-        status: 'active',
-        createdAt: new Date().toISOString(),
-      };
+    if (rpcErr || !rpcExpenseId) {
+      throw new Error(rpcErr?.message || 'Failed to create expense atomically');
     }
 
-    // Direct fallback
-    const { data, error } = await supabase
-      .from('expenses')
-      .insert({
-        organization_id: organizationId,
-        user_id: userId,
-        amount: input.amount,
-        category: input.category,
-        description: input.description,
-        payment_method: input.paymentMethod,
-        account: input.account,
-        expense_date: input.expenseDate ?? new Date().toISOString(),
-        notes: input.notes ?? null,
-        source: input.source ?? 'manual',
-        idempotency_key: idempotencyKey,
-      })
-      .select()
-      .single();
-    if (error || !data) throw new Error(error?.message || 'Failed to save expense');
-
-    await supabase.from('transactions').insert({
-      organization_id: organizationId,
-      user_id: userId,
-      transaction_type: 'expense',
-      direction: 'out',
-      amount: input.amount,
-      payment_method: input.paymentMethod,
-      reference_id: data.id,
-      title: input.description,
-      subtitle: input.category,
-      occurred_at: data.expense_date,
-    });
-
     return {
-      id: data.id,
-      amount: Number(data.amount),
-      category: data.category,
-      description: data.description,
-      paymentMethod: data.payment_method,
-      account: data.account,
-      expenseDate: data.expense_date,
-      notes: data.notes,
-      source: data.source,
+      id: String(rpcExpenseId),
+      amount: input.amount,
+      category: input.category,
+      description: input.description,
+      paymentMethod: input.paymentMethod,
+      account: input.account,
+      expenseDate: input.expenseDate ?? new Date().toISOString(),
+      notes: input.notes ?? null,
+      source: input.source ?? 'manual',
       status: 'active',
-      createdAt: data.created_at,
+      createdAt: new Date().toISOString(),
     };
   },
 
