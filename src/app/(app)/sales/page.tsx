@@ -63,6 +63,9 @@ export default function SalesPage() {
 
   useEffect(() => {
     loadData();
+    const onUpdate = () => loadData();
+    window.addEventListener('wl-data-updated', onUpdate);
+    return () => window.removeEventListener('wl-data-updated', onUpdate);
   }, []);
 
   const openCreateModal = () => {

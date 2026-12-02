@@ -26,6 +26,7 @@ import {
 import { useApp } from '../providers/app-provider';
 import { Badge } from '../ui/primitives';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import { GlobalVoiceAssistant } from '../voice/GlobalVoiceAssistant';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -325,6 +326,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       )}
+      <GlobalVoiceAssistant />
     </div>
   );
 }

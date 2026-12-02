@@ -52,6 +52,9 @@ export default function CustomersPage() {
 
   useEffect(() => {
     loadData();
+    const onUpdate = () => loadData();
+    window.addEventListener('wl-data-updated', onUpdate);
+    return () => window.removeEventListener('wl-data-updated', onUpdate);
   }, []);
 
   const filtered = useMemo(() => {

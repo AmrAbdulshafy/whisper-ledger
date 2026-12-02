@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,10 +15,15 @@ import { useApp } from '@/components/providers/app-provider';
 import { Badge, Button, Card, Input, PageHeader, Select } from '@/components/ui/primitives';
 import { repository } from '@/lib/data/repository';
 import { Product } from '@/lib/data/types';
-import { saveOfflineDraft } from '@/lib/data/offline-drafts';
 import { ExpenseCategory, PaymentMethod, VoiceLocale } from '@/lib/i18n';
 import { parseVoiceTranscript } from '@/lib/voice/parser';
 import { ExtractedTransaction } from '@/lib/voice/types';
+import {
+  buildArabicFinalSummary,
+  executeVoiceTransaction,
+  isApprovalUtterance,
+  isCancelUtterance,
+} from '@/lib/voice/executor';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -32,6 +38,7 @@ interface SpeechRecognitionInstance {
 }
 
 export default function VoicePage() {
+  const router = useRouter();
   const { t, voiceLocale, setVoiceLocale, isOnline, showToast, formatMoney } = useApp();
   const [speechSupported, setSpeechSupported] = useState(true);
   const [recording, setRecording] = useState(false);
@@ -63,26 +70,58 @@ export default function VoicePage() {
   }, []);
 
   const analyzeText = async (textToAnalyze: string) => {
-    if (!textToAnalyze.trim()) return;
+    const clean = textToAnalyze.trim();
+    if (!clean) return;
+
+    if (extracted) {
+      if (isApprovalUtterance(clean)) {
+        await handleConfirmSave();
+        return;
+      }
+      if (isCancelUtterance(clean)) {
+        setExtracted(null);
+        showToast('تم إلغاء المعاملة.', 'info');
+        return;
+      }
+    }
+
     setProcessing(true);
     setErrorMsg(null);
     setSavedSuccess(false);
     try {
+      let data: ExtractedTransaction;
       if (isOnline) {
         const res = await fetch('/api/voice/extract', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ transcript: textToAnalyze }),
+          body: JSON.stringify({
+            transcript: clean,
+            context: {
+              productNames: products.slice(0, 40).map((p) => p.name),
+            },
+          }),
         });
-        if (res.ok) {
-          const data = (await res.json()) as ExtractedTransaction;
-          setExtracted(data);
-          return;
-        }
+        data = res.ok ? ((await res.json()) as ExtractedTransaction) : parseVoiceTranscript(clean);
+      } else {
+        data = parseVoiceTranscript(clean);
       }
-      setExtracted(parseVoiceTranscript(textToAnalyze));
+
+      if (data.intent === 'navigate' && data.targetRoute) {
+        showToast(data.actionSummaryAr || 'جارٍ الانتقال...', 'info');
+        router.push(data.targetRoute);
+        return;
+      }
+      if (data.intent === 'approve' && extracted) {
+        await handleConfirmSave();
+        return;
+      }
+      if (data.intent === 'cancel') {
+        setExtracted(null);
+        return;
+      }
+      setExtracted(data);
     } catch {
-      setExtracted(parseVoiceTranscript(textToAnalyze));
+      setExtracted(parseVoiceTranscript(clean));
     } finally {
       setProcessing(false);
     }
@@ -100,8 +139,10 @@ export default function VoicePage() {
     }
 
     setErrorMsg(null);
-    setSavedSuccess(false);
-    setExtracted(null);
+    if (savedSuccess) {
+      setSavedSuccess(false);
+      setExtracted(null);
+    }
     setSeconds(0);
 
     const rec = new SpeechRec();
@@ -162,72 +203,16 @@ export default function VoicePage() {
     setErrorMsg(null);
 
     try {
-      const idempotencyKey = `voice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-      if (!isOnline) {
-        await saveOfflineDraft({
-          id: idempotencyKey,
-          kind: extracted.intent === 'expense' ? 'expense' : 'sale',
-          payload: extracted as unknown as Record<string, unknown>,
-          createdAt: new Date().toISOString(),
-        });
-        showToast(t.common.offlineBanner, 'info');
-        setSavedSuccess(true);
-        return;
-      }
-
-      if (extracted.intent === 'expense') {
-        const amount = extracted.totalAmount ?? 0;
-        if (amount <= 0) throw new Error('Expense amount must be positive');
-        await repository.createExpense({
-          amount,
-          category: extracted.expenseCategory ?? 'other',
-          description: extracted.description || extracted.rawTranscript,
-          paymentMethod: extracted.paymentMethod,
-          account: extracted.paymentMethod === 'cash' ? 'cash_drawer' : 'bank',
-          source: 'voice',
-          idempotencyKey,
-        });
-      } else if (extracted.intent === 'stock_addition' && selectedProductId) {
-        const qty = extracted.quantity ?? 1;
-        await repository.adjustStock(
-          selectedProductId,
-          'addition',
-          qty,
-          extracted.description || extracted.rawTranscript
-        );
-      } else {
-        const qty = extracted.quantity ?? 1;
-        const unitPrice =
-          extracted.unitPrice ??
-          (extracted.totalAmount ? Math.round((extracted.totalAmount / qty) * 100) / 100 : 0);
-        const total = Math.round(qty * unitPrice * 100) / 100;
-        const paid = Math.min(extracted.paidAmount ?? total, total);
-
-        const matchedProd = products.find((p) => p.id === selectedProductId);
-        await repository.createSale({
-          items: [
-            {
-              productId: matchedProd?.id ?? null,
-              productName: matchedProd?.name ?? extracted.productName ?? extracted.description.slice(0, 40),
-              quantity: qty,
-              unitPrice,
-            },
-          ],
-          discount: 0,
-          amountPaid: paid,
-          paymentMethod: extracted.paymentMethod,
-          customerName: extracted.customerName ?? undefined,
-          notes: extracted.rawTranscript,
-          source: 'voice',
-          idempotencyKey,
-        });
-      }
-
+      const res = await executeVoiceTransaction({
+        tx: extracted,
+        products,
+        selectedProductId,
+        isOnline,
+      });
       setSavedSuccess(true);
-      showToast(t.voice.savedSuccess, 'success');
+      showToast(res.messageAr, 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Save failed';
+      const msg = err instanceof Error ? err.message : 'تعذر حفظ المعاملة';
       setErrorMsg(msg);
       showToast(msg, 'error');
     } finally {
@@ -321,27 +306,28 @@ export default function VoicePage() {
         )}
       </Card>
 
-      {/* Editable Transcript */}
+      {/* Editable Transcript (auto-processes on Enter, no manual Analyze button) */}
       <Card className="p-5 space-y-3">
         <label className="block text-xs font-medium text-muted-foreground">
-          {t.voice.transcriptLabel}
+          {t.voice.transcriptLabel} (تكلم أو اكتب واضغط Enter — يتم التحضير فوراً بدون زر تحليل)
         </label>
         <textarea
-          rows={3}
+          rows={2}
           value={transcript}
           onChange={(e) => setTranscript(e.target.value)}
-          placeholder={t.voice.transcriptPlaceholder}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              void analyzeText(transcript);
+            }
+          }}
+          placeholder="مثال: بعت اتنين آيفون للعميل محمد بـ 15000 كاش، أو: صرفت 200 جنيه مواصلات، أو: افتح المبيعات"
           className="w-full rounded-xl bg-surface-elevated border border-border p-3.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent/40"
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            type="button"
-            onClick={() => analyzeText(transcript)}
-            disabled={!transcript.trim() || processing}
-          >
-            <Sparkles className="w-4 h-4" />
-            {processing ? t.voice.processing : t.voice.analyzeTranscript}
-          </Button>
+          <span className="text-[11px] text-muted-foreground">
+            {processing ? 'جارٍ تحضير العملية النهائية...' : 'بمجرد التوقف عن الكلام تظهر المعاملة النهائية للموافقة.'}
+          </span>
           <Button type="button" variant="ghost" size="sm" onClick={cancelRecording}>
             <RotateCcw className="w-3.5 h-3.5" />
             {t.voice.retry}
@@ -381,9 +367,23 @@ export default function VoicePage() {
         </Card>
       )}
 
-      {/* Extracted Preview */}
+      {/* Final Transaction Ready for Approval */}
       {extracted && (
         <Card glass className="p-5 space-y-4">
+          <div className="p-3.5 rounded-xl bg-accent/10 border border-accent/30 flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="text-[11px] font-semibold text-accent">
+                المعاملة النهائية الجاهزة للاعتماد (قل «موافق» للتنفيذ أو «إلغاء»)
+              </div>
+              <div className="text-sm font-bold text-foreground">
+                {buildArabicFinalSummary(extracted)}
+              </div>
+            </div>
+            <Button type="button" size="sm" onClick={handleConfirmSave} disabled={saving}>
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {saving ? 'جارٍ التنفيذ...' : 'موافق وتنفيذ'}
+            </Button>
+          </div>
           <div className="flex items-center justify-between flex-wrap gap-2">
             <h2 className="font-semibold text-base">{t.voice.previewTitle}</h2>
             <div className="flex items-center gap-2">

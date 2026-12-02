@@ -76,6 +76,9 @@ export default function DashboardPage() {
 
   useEffect(() => {
     loadData();
+    const onUpdate = () => void loadData();
+    window.addEventListener('wl-data-updated', onUpdate);
+    return () => window.removeEventListener('wl-data-updated', onUpdate);
   }, []);
 
   const filteredSales = useMemo(
