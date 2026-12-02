@@ -113,6 +113,11 @@ export function GlobalVoiceAssistant() {
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const secIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pulseDecayRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const vadRafRef = useRef<number | null>(null);
+  const cooldownUntilRef = useRef(0);
   const armedRef = useRef(false);
   const listeningRef = useRef(false);
   const processingRef = useRef(false);
@@ -156,7 +161,35 @@ export function GlobalVoiceAssistant() {
           .subscribe()
       : null;
 
+    // Auto-arm hands-free standby: immediately if mic permission already granted,
+    // or on the user's first tap/keypress anywhere in the app.
+    const tryAutoArm = () => {
+      if (!armedRef.current) {
+        void enableHandsFreeStandby(false);
+      }
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'microphone' as PermissionName })
+        .then((status) => {
+          if (status.state === 'granted') {
+            tryAutoArm();
+          } else if (status.state === 'prompt') {
+            window.addEventListener('pointerdown', tryAutoArm, { once: true, passive: true });
+            window.addEventListener('keydown', tryAutoArm, { once: true, passive: true });
+          }
+        })
+        .catch(() => {
+          window.addEventListener('pointerdown', tryAutoArm, { once: true, passive: true });
+        });
+    } else if (typeof window !== 'undefined') {
+      window.addEventListener('pointerdown', tryAutoArm, { once: true, passive: true });
+    }
+
     return () => {
+      window.removeEventListener('pointerdown', tryAutoArm);
+      window.removeEventListener('keydown', tryAutoArm);
       stopAllListening();
       if (channel && supabase) {
         void supabase.removeChannel(channel);
@@ -411,6 +444,7 @@ export function GlobalVoiceAssistant() {
       listeningRef.current = false;
       setListening(false);
       setVolume(0);
+      cooldownUntilRef.current = Date.now() + 900;
 
       const finalCmd = latestTextRef.current.trim();
       latestTextRef.current = '';
@@ -431,6 +465,88 @@ export function GlobalVoiceAssistant() {
     }
   };
 
+  const startStandbyVadLoop = () => {
+    const analyser = analyserRef.current;
+    if (!analyser) return;
+    if (vadRafRef.current) cancelAnimationFrame(vadRafRef.current);
+    const buffer = new Uint8Array(analyser.fftSize);
+    let speechFrames = 0;
+
+    const tick = () => {
+      if (!armedRef.current) return;
+      analyser.getByteTimeDomainData(buffer);
+      let sum = 0;
+      for (let i = 0; i < buffer.length; i++) {
+        const v = (buffer[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / buffer.length);
+
+      if (listeningRef.current) {
+        const norm = Math.min(1, rms * 5.2);
+        setVolume((prev) => prev * 0.55 + norm * 0.45);
+        speechFrames = 0;
+      } else if (!processingRef.current && Date.now() > cooldownUntilRef.current) {
+        if (rms > 0.024) {
+          speechFrames += 1;
+          if (speechFrames >= 2) {
+            speechFrames = 0;
+            startOrbSession();
+          }
+        } else {
+          speechFrames = 0;
+        }
+      }
+
+      vadRafRef.current = requestAnimationFrame(tick);
+    };
+
+    vadRafRef.current = requestAnimationFrame(tick);
+  };
+
+  const enableHandsFreeStandby = async (openOrbNow: boolean) => {
+    if (armedRef.current) {
+      if (openOrbNow) startOrbSession();
+      return;
+    }
+    try {
+      preloadCatalog();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      streamRef.current = stream;
+
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+
+      audioCtxRef.current = ctx;
+      analyserRef.current = analyser;
+      armedRef.current = true;
+      setArmed(true);
+      setDoneMsg(null);
+      startStandbyVadLoop();
+
+      if (openOrbNow) {
+        startOrbSession();
+      }
+    } catch {
+      // Permission denied or unavailable; user can tap mic button manually
+    }
+  };
+
   const stopAllListening = () => {
     armedRef.current = false;
     listeningRef.current = false;
@@ -440,23 +556,29 @@ export function GlobalVoiceAssistant() {
     setOrbOpen(false);
     setProcessing(false);
     setVolume(0);
+    if (vadRafRef.current) cancelAnimationFrame(vadRafRef.current);
     if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     if (secIntervalRef.current) clearInterval(secIntervalRef.current);
     if (pulseDecayRef.current) clearTimeout(pulseDecayRef.current);
     try {
       recRef.current?.abort();
     } catch {}
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    void audioCtxRef.current?.close().catch(() => {});
+    audioCtxRef.current = null;
+    analyserRef.current = null;
   };
 
   const toggleGlobalMic = () => {
     if (orbOpen || listeningRef.current) {
-      stopAllListening();
+      // Close orb back to sleep standby without disabling hands-free mode
+      finishListeningNow();
+    } else if (armedRef.current) {
+      startOrbSession();
     } else {
       preloadCatalog();
-      armedRef.current = true;
-      setArmed(true);
-      setDoneMsg(null);
-      startOrbSession();
+      void enableHandsFreeStandby(true);
     }
   };
 
@@ -473,10 +595,15 @@ export function GlobalVoiceAssistant() {
         statusLabel={statusLabel}
         transcript={transcript}
         onFinishNow={finishListeningNow}
-        onClose={stopAllListening}
+        onClose={() => {
+          cooldownUntilRef.current = Date.now() + 900;
+          finishListeningNow();
+          setOrbOpen(false);
+        }}
         onToggleHistory={() => {
           setShowHistory((v) => !v);
-          stopAllListening();
+          finishListeningNow();
+          setOrbOpen(false);
         }}
       />
 
@@ -550,14 +677,18 @@ export function GlobalVoiceAssistant() {
 
         <div className="flex items-center gap-2">
           {armed && !orbOpen ? (
-            <button
-              type="button"
-              onClick={startOrbSession}
-              className="px-3 py-1.5 rounded-full bg-surface border border-border shadow-md text-[11px] font-semibold text-foreground flex items-center gap-1.5 hover:scale-105 transition-transform"
-            >
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span>اضغط أو كلم جن</span>
-            </button>
+            <div className="px-3 py-1.5 rounded-full bg-surface border border-border shadow-md text-[11px] font-semibold text-foreground flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-zinc-900 dark:bg-white animate-pulse" />
+              <span>وضع السكون — اتكلم للتشغيل</span>
+              <button
+                type="button"
+                onClick={stopAllListening}
+                title="إيقاف الاستماع التلقائي"
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           ) : null}
 
           <button
