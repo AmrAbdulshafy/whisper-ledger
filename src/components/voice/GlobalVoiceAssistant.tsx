@@ -9,7 +9,7 @@ import { repository } from '@/lib/data/repository';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { Customer, Product } from '@/lib/data/types';
 import { parseVoiceTranscript } from '@/lib/voice/parser';
-import { tryInstantClientParse } from '@/lib/voice/instant-parser';
+import { stripExecuteTrigger, tryInstantClientParse } from '@/lib/voice/instant-parser';
 import { ExtractedTransaction } from '@/lib/voice/types';
 import {
   buildArabicFinalSummary,
@@ -67,6 +67,9 @@ export function GlobalVoiceAssistant() {
   const recRef = useRef<SpeechRec | null>(null);
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const keepOpenRef = useRef(false);
+  const speechBufferRef = useRef('');
+  const pendingCmdRef = useRef('');
+  const finalizeModeRef = useRef<'none' | 'trigger' | 'silence' | 'manual'>('none');
   const pendingRef = useRef<ExtractedTransaction | null>(null);
   const productsCacheRef = useRef<Product[]>([]);
   const customersCacheRef = useRef<Customer[]>([]);
@@ -76,6 +79,11 @@ export function GlobalVoiceAssistant() {
     void Promise.all([
       repository.listProducts().then((p) => { productsCacheRef.current = p; }).catch(() => {}),
       repository.listCustomers().then((c) => { customersCacheRef.current = c; }).catch(() => {}),
+      fetch('/api/voice/extract', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }).catch(() => {}),
     ]);
   };
 
@@ -258,42 +266,85 @@ export function GlobalVoiceAssistant() {
     rec.lang = voiceLocale || 'ar-EG';
     rec.continuous = true;
     rec.interimResults = true;
-    let latest = '';
-    const resetSilenceTimer = (delayMs: number) => {
+    let latest = speechBufferRef.current;
+
+    const scheduleThreeSecondSilence = () => {
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = setTimeout(() => {
+        finalizeModeRef.current = 'silence';
+        pendingCmdRef.current = latest || speechBufferRef.current;
+        try {
+          recRef.current?.stop();
+        } catch {}
+      }, 3000);
+    };
+
+    rec.onresult = (e) => {
+      let sessionTxt = '';
+      for (let i = 0; i < e.results.length; i++) {
+        sessionTxt += e.results[i][0].transcript + ' ';
+      }
+      const combined = [speechBufferRef.current, sessionTxt.trim()].filter(Boolean).join(' ').trim();
+      latest = combined;
+      setTranscript(combined);
+
+      const { clean, hasTrigger } = stripExecuteTrigger(combined);
+      if (hasTrigger) {
+        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+        finalizeModeRef.current = 'trigger';
+        pendingCmdRef.current = clean;
         try {
           rec.stop();
         } catch {}
-      }, delayMs);
-    };
-    rec.onresult = (e) => {
-      let txt = '';
-      let hasFinal = false;
-      for (let i = 0; i < e.results.length; i++) {
-        txt += e.results[i][0].transcript + ' ';
-        if (e.results[i].isFinal) hasFinal = true;
+        return;
       }
-      latest = txt.trim();
-      setTranscript(latest);
-      resetSilenceTimer(hasFinal ? 250 : 450);
+
+      scheduleThreeSecondSilence();
     };
+
     rec.onerror = (e) => {
-      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
       setListening(false);
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
         keepOpenRef.current = false;
-      } else {
-        resumeIfKeepOpen();
+      } else if (finalizeModeRef.current === 'none' && keepOpenRef.current) {
+        speechBufferRef.current = latest || speechBufferRef.current;
+        setTimeout(() => {
+          if (keepOpenRef.current) startContinuousListen();
+        }, 40);
       }
     };
+
     rec.onend = () => {
-      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
       setListening(false);
-      if (latest) {
-        void handleUtterance(latest);
-      } else {
-        resumeIfKeepOpen();
+      if (finalizeModeRef.current === 'trigger' || finalizeModeRef.current === 'silence') {
+        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+        const cmd = (pendingCmdRef.current || latest || speechBufferRef.current).trim();
+        speechBufferRef.current = '';
+        pendingCmdRef.current = '';
+        finalizeModeRef.current = 'none';
+        if (cmd) {
+          void handleUtterance(cmd);
+        } else {
+          resumeIfKeepOpen();
+        }
+        return;
+      }
+
+      if (finalizeModeRef.current === 'manual') {
+        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+        speechBufferRef.current = '';
+        pendingCmdRef.current = '';
+        finalizeModeRef.current = 'none';
+        return;
+      }
+
+      // Premature browser onend during a mid-sentence pause: keep buffer & 3s timer alive
+      speechBufferRef.current = latest || speechBufferRef.current;
+      if (keepOpenRef.current) {
+        setTimeout(() => {
+          if (keepOpenRef.current) startContinuousListen();
+        }, 20);
       }
     };
     recRef.current = rec;
@@ -307,6 +358,9 @@ export function GlobalVoiceAssistant() {
 
   const stopAllListening = () => {
     keepOpenRef.current = false;
+    finalizeModeRef.current = 'manual';
+    speechBufferRef.current = '';
+    pendingCmdRef.current = '';
     if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     recRef.current?.abort();
     setListening(false);
@@ -318,6 +372,9 @@ export function GlobalVoiceAssistant() {
     } else {
       preloadCatalog();
       keepOpenRef.current = true;
+      speechBufferRef.current = '';
+      pendingCmdRef.current = '';
+      finalizeModeRef.current = 'none';
       setDoneMsg(null);
       startContinuousListen();
     }
@@ -363,7 +420,7 @@ export function GlobalVoiceAssistant() {
           <div className="p-3 rounded-xl bg-surface-elevated space-y-1">
             <div className="text-[10px] text-muted-foreground">الكلام الملتقط:</div>
             <div className="text-xs font-medium text-foreground min-h-[1.25rem]">
-              {transcript ? `“${transcript}”` : 'اتكلم بالعامية المصرية: بيع، مصروف، عميل، أو تنقل بين الصفحات...'}
+              {transcript ? `“${transcript}”` : 'اتكلم براحتك بالعامية — قل «نفذ» للتنفيذ الفوري أو اسكت 3 ثواني...'}
             </div>
           </div>
 
