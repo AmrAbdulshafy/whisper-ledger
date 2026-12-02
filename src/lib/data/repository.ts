@@ -24,17 +24,24 @@ export type WorkspaceMode = 'supabase' | 'demo';
 
 const DEMO_MODE_FLAG = 'whisper_ledger_mode';
 
+export function isDemoModeAllowed(): boolean {
+  if (process.env.NEXT_PUBLIC_ENABLE_DEMO_MODE === 'true') return true;
+  return process.env.NODE_ENV !== 'production';
+}
+
 export function getWorkspaceMode(): WorkspaceMode {
-  if (typeof window === 'undefined') return 'demo';
+  if (typeof window === 'undefined') return isDemoModeAllowed() ? 'demo' : 'supabase';
   const saved = localStorage.getItem(DEMO_MODE_FLAG);
   if (saved === 'supabase' && isSupabaseConfigured()) return 'supabase';
-  return 'demo';
+  if (!isDemoModeAllowed() && isSupabaseConfigured()) return 'supabase';
+  return isDemoModeAllowed() ? 'demo' : 'supabase';
 }
 
 export function setWorkspaceMode(mode: WorkspaceMode): void {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(DEMO_MODE_FLAG, mode);
-  if (mode === 'demo') clearSupabaseContextCache();
+  const resolvedMode = mode === 'demo' && !isDemoModeAllowed() ? 'supabase' : mode;
+  localStorage.setItem(DEMO_MODE_FLAG, resolvedMode);
+  if (resolvedMode === 'demo') clearSupabaseContextCache();
 }
 
 let cachedContextPromise: Promise<{
@@ -448,18 +455,7 @@ export const repository = {
       p_sale_id: id,
       p_reason: reason,
     });
-    if (error) {
-      // Direct table fallback if RPC is pending migration
-      await supabase
-        .from('sales')
-        .update({
-          status: 'voided',
-          voided_at: new Date().toISOString(),
-          void_reason: reason,
-        })
-        .eq('id', id)
-        .eq('organization_id', organizationId);
-    }
+    if (error) throw new Error(error.message);
   },
 
   async listExpenses(): Promise<Expense[]> {
@@ -606,22 +602,29 @@ export const repository = {
       return demoStore.updateExpense(id, patch);
     }
     const { supabase, organizationId } = await getSupabaseContext();
+    const idempotencyKey = `exp-upd-${crypto.randomUUID()}`;
+    const { data: newExpenseId, error: rpcErr } = await supabase.rpc('update_expense_atomic', {
+      p_organization_id: organizationId,
+      p_expense_id: id,
+      p_amount: patch.amount ?? null,
+      p_category: patch.category ?? null,
+      p_description: patch.description ?? null,
+      p_payment_method: patch.paymentMethod ?? null,
+      p_account: patch.account ?? null,
+      p_expense_date: patch.expenseDate ?? null,
+      p_notes: patch.notes ?? null,
+      p_idempotency_key: idempotencyKey,
+    });
+    if (rpcErr || !newExpenseId) {
+      throw new Error(rpcErr?.message || 'Failed to update expense atomically');
+    }
     const { data, error } = await supabase
       .from('expenses')
-      .update({
-        ...(patch.amount !== undefined ? { amount: patch.amount } : {}),
-        ...(patch.category !== undefined ? { category: patch.category } : {}),
-        ...(patch.description !== undefined ? { description: patch.description } : {}),
-        ...(patch.paymentMethod !== undefined ? { payment_method: patch.paymentMethod } : {}),
-        ...(patch.account !== undefined ? { account: patch.account } : {}),
-        ...(patch.expenseDate !== undefined ? { expense_date: patch.expenseDate } : {}),
-        ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
-      })
-      .eq('id', id)
+      .select('*')
+      .eq('id', String(newExpenseId))
       .eq('organization_id', organizationId)
-      .select()
       .single();
-    if (error || !data) throw new Error(error?.message || 'Failed to update expense');
+    if (error || !data) throw new Error(error?.message || 'Failed to load updated expense');
     return {
       id: data.id,
       amount: Number(data.amount),
@@ -648,17 +651,35 @@ export const repository = {
       p_expense_id: id,
       p_reason: reason,
     });
-    if (error) {
-      await supabase
-        .from('expenses')
-        .update({
-          status: 'voided',
-          voided_at: new Date().toISOString(),
-          void_reason: reason,
-        })
-        .eq('id', id)
-        .eq('organization_id', organizationId);
+    if (error) throw new Error(error.message);
+  },
+
+  async recordCustomerPayment(input: {
+    customerId: string;
+    amount: number;
+    paymentMethod?: string;
+    saleId?: string;
+    notes?: string;
+    paymentDate?: string;
+    idempotencyKey?: string;
+  }): Promise<string> {
+    const idempotencyKey = input.idempotencyKey || `pay-${crypto.randomUUID()}`;
+    if (getWorkspaceMode() === 'demo') {
+      return idempotencyKey;
     }
+    const { supabase, organizationId } = await getSupabaseContext();
+    const { data, error } = await supabase.rpc('record_customer_payment_atomic', {
+      p_organization_id: organizationId,
+      p_customer_id: input.customerId,
+      p_amount: input.amount,
+      p_payment_method: input.paymentMethod ?? 'cash',
+      p_sale_id: input.saleId ?? null,
+      p_notes: input.notes ?? null,
+      p_payment_date: input.paymentDate ?? new Date().toISOString(),
+      p_idempotency_key: idempotencyKey,
+    });
+    if (error || !data) throw new Error(error?.message || 'Failed to record customer payment');
+    return String(data);
   },
 
   // Customer Management

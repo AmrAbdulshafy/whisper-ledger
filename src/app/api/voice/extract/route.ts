@@ -1,13 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { parseVoiceTranscript } from '@/lib/voice/parser';
 import { isApprovalUtterance, isCancelUtterance } from '@/lib/voice/executor';
+import { getConfiguredGeminiModels } from '@/lib/voice/models';
+
+const MAX_AUDIO_BASE64_CHARS = 1_400_000; // ~1 MB decoded cap
+const MAX_AUDIO_DURATION_SECONDS = 15;
 
 const requestSchema = z
   .object({
+    organizationId: z.string().uuid().optional(),
     transcript: z.string().max(2000).optional(),
-    audioBase64: z.string().max(2_500_000).optional(),
+    audioBase64: z.string().optional(),
     audioMimeType: z.string().max(120).optional(),
+    audioDurationSeconds: z.number().nonnegative().max(MAX_AUDIO_DURATION_SECONDS).optional(),
     context: z
       .object({
         productNames: z.array(z.string()).max(60).optional(),
@@ -169,10 +176,65 @@ const aiAgentResponseSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    const supabase = await createSupabaseServerClient();
+    if (!supabase) {
+      return NextResponse.json({ error: 'خدمة المصادقة غير مهيأة' }, { status: 503 });
+    }
+
+    const { data: authData, error: authErr } = await supabase.auth.getUser();
+    if (authErr || !authData?.user) {
+      return NextResponse.json({ error: 'يجب تسجيل الدخول أولاً' }, { status: 401 });
+    }
+    const userId = authData.user.id;
+
     const body = await req.json();
     const parsed = requestSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: 'بيانات الأمر الصوتي غير صالحة' }, { status: 400 });
+    }
+
+    if (parsed.data.audioBase64 && parsed.data.audioBase64.length > MAX_AUDIO_BASE64_CHARS) {
+      return NextResponse.json({ error: 'حجم الملف الصوتي يتجاوز الحد المسموح (1 MB)' }, { status: 413 });
+    }
+
+    const requestedOrgId =
+      parsed.data.organizationId || req.headers.get('x-organization-id')?.trim() || null;
+
+    const { data: memberships, error: memErr } = await supabase
+      .from('organization_members')
+      .select('organization_id')
+      .eq('user_id', userId)
+      .eq('status', 'active');
+
+    if (memErr) {
+      return NextResponse.json({ error: 'تعذر التحقق من عضوية المنشأة' }, { status: 500 });
+    }
+
+    const orgIds = (memberships ?? []).map((m) => String(m.organization_id));
+    if (orgIds.length === 0) {
+      return NextResponse.json({ error: 'لا توجد عضوية منشأة نشطة لهذا المستخدم' }, { status: 403 });
+    }
+
+    if (requestedOrgId && !orgIds.includes(requestedOrgId)) {
+      return NextResponse.json({ error: 'غير مصرح بالوصول إلى هذه المنشأة' }, { status: 403 });
+    }
+
+    const resolvedOrgId = requestedOrgId || orgIds[0];
+    const userLimit = Number(process.env.VOICE_RATE_LIMIT_USER_PER_MIN || 20);
+    const orgLimit = Number(process.env.VOICE_RATE_LIMIT_ORG_PER_MIN || 120);
+
+    const { data: rateResult, error: rateErr } = await supabase.rpc('check_voice_rate_limit', {
+      p_organization_id: resolvedOrgId,
+      p_user_limit: userLimit,
+      p_org_limit: orgLimit,
+      p_window_seconds: 60,
+    });
+
+    if (rateErr) {
+      return NextResponse.json({ error: 'تعذر التحقق من حد الاستخدام الصوتي' }, { status: 500 });
+    }
+    if (rateResult && rateResult.allowed === false) {
+      return NextResponse.json({ error: 'تم تجاوز الحد المسموح للطلبات الصوتية، حاول بعد دقيقة' }, { status: 429 });
     }
 
     const rawTranscript = (parsed.data.transcript || '').trim();
@@ -257,11 +319,13 @@ export async function POST(req: NextRequest) {
     }
 
     const apiKey = process.env.AI_API_KEY;
-    if (!apiKey) {
+    const candidateModels = getConfiguredGeminiModels();
+    if (!apiKey || candidateModels.length === 0) {
+      if (audioBase64) {
+        return NextResponse.json({ error: 'نموذج الذكاء الاصطناعي غير مهيأ' }, { status: 503 });
+      }
       return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }
-
-    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'];
     const liveStateLines: string[] = [];
     if (context?.products?.length) {
       liveStateLines.push(`Products(name,price,stock): ${JSON.stringify(context.products)}`);

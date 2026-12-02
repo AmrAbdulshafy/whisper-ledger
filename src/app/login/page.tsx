@@ -6,7 +6,7 @@ import { Globe, Mic, Moon, Sparkles, Sun } from 'lucide-react';
 import { useApp } from '@/components/providers/app-provider';
 import { Button, Card, Input } from '@/components/ui/primitives';
 import { createSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
-import { setWorkspaceMode } from '@/lib/data/repository';
+import { isDemoModeAllowed, setWorkspaceMode } from '@/lib/data/repository';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -18,6 +18,7 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
 
   const supabaseAvailable = isSupabaseConfigured();
+  const demoAllowed = isDemoModeAllowed();
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -158,21 +159,23 @@ export default function LoginPage() {
             </form>
           )}
 
-          <div className="pt-2 border-t border-border space-y-2.5">
-            <Button
-              type="button"
-              variant={supabaseAvailable ? 'secondary' : 'primary'}
-              size="lg"
-              className="w-full"
-              onClick={handleDemo}
-            >
-              <Sparkles className="w-4 h-4" />
-              {t.auth.tryDemo}
-            </Button>
-            <p className="text-[11px] text-muted-foreground text-center leading-relaxed">
-              {t.auth.demoHint}
-            </p>
-          </div>
+          {demoAllowed ? (
+            <div className="pt-2 border-t border-border space-y-2.5">
+              <Button
+                type="button"
+                variant={supabaseAvailable ? 'secondary' : 'primary'}
+                size="lg"
+                className="w-full"
+                onClick={handleDemo}
+              >
+                <Sparkles className="w-4 h-4" />
+                {t.auth.tryDemo}
+              </Button>
+              <p className="text-[11px] text-muted-foreground text-center leading-relaxed">
+                {t.auth.demoHint}
+              </p>
+            </div>
+          ) : null}
         </Card>
       </div>
     </div>
