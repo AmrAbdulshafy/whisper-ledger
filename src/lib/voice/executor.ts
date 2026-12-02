@@ -88,14 +88,121 @@ export function buildArabicFinalSummary(tx: ExtractedTransaction): string {
   return `فاتورة بيع: ${tx.quantity ?? 1} × ${tx.productName || tx.description} بإجمالي ${tx.totalAmount ?? 0} ${cur}`;
 }
 
+export interface VoiceUiControls {
+  resolvedTheme?: 'dark' | 'light';
+  setTheme?: (t: 'dark' | 'light') => void;
+  setLanguage?: (l: 'ar' | 'en') => void;
+  setCurrency?: (c: string) => void;
+  syncOfflineDrafts?: () => Promise<void>;
+}
+
 export async function executeVoiceTransaction(params: {
   tx: ExtractedTransaction;
   products?: Product[];
   selectedProductId?: string;
   isOnline: boolean;
+  ui?: VoiceUiControls;
 }): Promise<{ messageAr: string }> {
-  const { tx, products = [], selectedProductId, isOnline } = params;
+  const { tx, products = [], selectedProductId, isOnline, ui } = params;
   const idempotencyKey = `voice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  if (tx.intent === 'toggle_theme') {
+    const next =
+      tx.targetTheme === 'dark' || tx.targetTheme === 'light'
+        ? tx.targetTheme
+        : ui?.resolvedTheme === 'dark'
+          ? 'light'
+          : 'dark';
+    ui?.setTheme?.(next);
+    return { messageAr: next === 'dark' ? 'تم تفعيل الوضع الليلي (الداكن).' : 'تم تفعيل الوضع الفاتح.' };
+  }
+
+  if (tx.intent === 'change_language') {
+    const lang = tx.targetLanguage === 'en' ? 'en' : 'ar';
+    ui?.setLanguage?.(lang);
+    return { messageAr: lang === 'en' ? 'تم تحويل اللغة إلى الإنجليزية.' : 'تم تحويل اللغة إلى العربية.' };
+  }
+
+  if (tx.intent === 'update_settings') {
+    const patch: { businessName?: string; currency?: string } = {};
+    if (tx.businessName) patch.businessName = tx.businessName;
+    if (tx.currency) {
+      patch.currency = tx.currency;
+      ui?.setCurrency?.(tx.currency);
+    }
+    await repository.updateSettings(patch);
+    return { messageAr: tx.actionSummaryAr || 'تم تحديث إعدادات النشاط بنجاح.' };
+  }
+
+  if (tx.intent === 'sync_data') {
+    if (ui?.syncOfflineDrafts) {
+      await ui.syncOfflineDrafts();
+    } else {
+      await repository.syncPendingDrafts();
+    }
+    return { messageAr: 'تمت مزامنة البيانات والمسودات بنجاح.' };
+  }
+
+  if (tx.intent === 'query_summary') {
+    const today = new Date().toISOString().slice(0, 10);
+    const metric = tx.queryMetric || 'overview';
+    if (metric === 'stock_level') {
+      const list = products.length ? products : await repository.listProducts();
+      const matched = tx.productName
+        ? list.find((p) => p.name.toLowerCase().includes(tx.productName!.toLowerCase()))
+        : null;
+      if (matched) {
+        return { messageAr: `مخزون "${matched.name}": ${matched.currentStock} وحدة (السعر ${matched.sellingPrice} ${tx.currency}).` };
+      }
+      const low = list.filter((p) => p.currentStock <= p.minStockThreshold);
+      return {
+        messageAr: `عدد الأصناف: ${list.length} صنف${low.length ? `، منها ${low.length} أصناف وصلت للحد الأدنى.` : '.'}`,
+      };
+    }
+    if (metric === 'debts') {
+      const customers = await repository.listCustomers();
+      const debtors = customers.filter((c) => c.outstandingBalance > 0);
+      const totalDebt = debtors.reduce((s, c) => s + c.outstandingBalance, 0);
+      if (debtors.length === 0) return { messageAr: 'لا توجد مديونيات مستحقة على العملاء حاليًا.' };
+      const top = debtors.slice(0, 3).map((c) => `${c.name}: ${c.outstandingBalance}`).join(' | ');
+      return { messageAr: `إجمالي الآجل على العملاء: ${totalDebt} ${tx.currency} (${top}).` };
+    }
+    const [sales, expenses] = await Promise.all([repository.listSales(), repository.listExpenses()]);
+    const todaySales = sales
+      .filter((s) => s.status === 'active' && s.saleDate.slice(0, 10) === today)
+      .reduce((acc, s) => acc + s.total, 0);
+    const todayExpenses = expenses
+      .filter((e) => e.status === 'active' && e.expenseDate.slice(0, 10) === today)
+      .reduce((acc, e) => acc + e.amount, 0);
+    if (metric === 'sales_today') {
+      return { messageAr: `مبيعات النهاردة: ${todaySales} ${tx.currency}.` };
+    }
+    if (metric === 'expenses_today') {
+      return { messageAr: `مصروفات النهاردة: ${todayExpenses} ${tx.currency}.` };
+    }
+    if (metric === 'profit_today') {
+      return { messageAr: `صافي النهاردة: ${todaySales - todayExpenses} ${tx.currency} (مبيعات ${todaySales} - مصروفات ${todayExpenses}).` };
+    }
+    return {
+      messageAr: `ملخص النهاردة: المبيعات ${todaySales} ${tx.currency} | المصروفات ${todayExpenses} ${tx.currency} | الصافي ${todaySales - todayExpenses} ${tx.currency}.`,
+    };
+  }
+
+  if (tx.intent === 'void_last_sale') {
+    const sales = await repository.listSales();
+    const lastActive = sales.find((s) => s.status === 'active');
+    if (!lastActive) throw new Error('لا توجد فواتير بيع نشطة لإلغائها.');
+    await repository.voidSale(lastActive.id, 'إلغاء صوتي عبر جن');
+    return { messageAr: `تم إلغاء آخر فاتورة بيع (${lastActive.total} ${tx.currency}) وعكس المخزون.` };
+  }
+
+  if (tx.intent === 'void_last_expense') {
+    const expenses = await repository.listExpenses();
+    const lastActive = expenses.find((e) => e.status === 'active');
+    if (!lastActive) throw new Error('لا توجد مصروفات نشطة لإلغائها.');
+    await repository.voidExpense(lastActive.id, 'إلغاء صوتي عبر جن');
+    return { messageAr: `تم إلغاء آخر مصروف (${lastActive.amount} ${tx.currency}).` };
+  }
 
   if (!isOnline && (tx.intent === 'sale' || tx.intent === 'expense')) {
     await saveOfflineDraft({
@@ -133,6 +240,18 @@ export async function executeVoiceTransaction(params: {
     return { messageAr: `تم اعتماد وإضافة العميل "${name}" بنجاح.` };
   }
 
+  if (tx.intent === 'update_customer') {
+    const customers = await repository.listCustomers();
+    const matched = tx.customerName
+      ? customers.find((c) => c.name.toLowerCase().includes(tx.customerName!.toLowerCase()))
+      : null;
+    if (!matched) throw new Error('لم يتم العثور على العميل المطلوب تعديله.');
+    await repository.updateCustomer(matched.id, {
+      phone: tx.customerPhone ?? undefined,
+    });
+    return { messageAr: `تم تحديث بيانات العميل "${matched.name}" بنجاح.` };
+  }
+
   if (tx.intent === 'create_product') {
     const name = (tx.productName || tx.description || '').trim();
     if (!name) throw new Error('اسم المنتج مطلوب');
@@ -147,23 +266,46 @@ export async function executeVoiceTransaction(params: {
     return { messageAr: `تم اعتماد وإضافة المنتج "${name}" بنجاح.` };
   }
 
-  if (tx.intent === 'stock_addition') {
+  if (tx.intent === 'update_product') {
+    const list = products.length ? products : await repository.listProducts();
     const matchedProd =
-      products.find((p) => p.id === selectedProductId) ||
-      products.find((p) =>
+      list.find((p) => p.id === selectedProductId) ||
+      list.find((p) =>
+        tx.productName ? p.name.toLowerCase().includes(tx.productName.toLowerCase()) : false
+      );
+    if (!matchedProd) throw new Error('لم يتم العثور على المنتج المطلوب تعديله.');
+    const nextPrice = tx.unitPrice ?? tx.totalAmount ?? undefined;
+    await repository.updateProduct(matchedProd.id, {
+      sellingPrice: nextPrice,
+      costPrice: tx.costPrice ?? undefined,
+    });
+    return { messageAr: `تم تحديث سعر "${matchedProd.name}"${nextPrice !== undefined ? ` إلى ${nextPrice} ${tx.currency}` : ''} بنجاح.` };
+  }
+
+  if (tx.intent === 'stock_addition' || tx.intent === 'stock_deduction') {
+    const list = products.length ? products : await repository.listProducts();
+    const matchedProd =
+      list.find((p) => p.id === selectedProductId) ||
+      list.find((p) =>
         tx.productName ? p.name.toLowerCase().includes(tx.productName.toLowerCase()) : false
       );
     if (!matchedProd) {
       throw new Error('لم يتم العثور على المنتج في المخزون — اختر المنتج أولاً أو أنشئه.');
     }
     const qty = tx.quantity ?? 1;
+    const mode = tx.intent === 'stock_deduction' ? 'reduction' : 'addition';
     await repository.adjustStock(
       matchedProd.id,
-      'addition',
+      mode,
       qty,
       tx.description || tx.rawTranscript
     );
-    return { messageAr: `تم اعتماد إضافة ${qty} إلى مخزون "${matchedProd.name}" بنجاح.` };
+    return {
+      messageAr:
+        mode === 'reduction'
+          ? `تم خصم ${qty} من مخزون "${matchedProd.name}" بنجاح.`
+          : `تم اعتماد إضافة ${qty} إلى مخزون "${matchedProd.name}" بنجاح.`,
+    };
   }
 
   // Default: sale
@@ -171,7 +313,9 @@ export async function executeVoiceTransaction(params: {
   const unitPrice =
     tx.unitPrice ??
     (tx.totalAmount ? Math.round((tx.totalAmount / qty) * 100) / 100 : 0);
-  const total = Math.round(qty * unitPrice * 100) / 100;
+  const discount = tx.discount ?? 0;
+  const subtotal = Math.round(qty * unitPrice * 100) / 100;
+  const total = Math.max(0, Math.round((subtotal - discount) * 100) / 100);
   if (total <= 0) throw new Error('يرجى تحديد سعر أو مبلغ صالح لعملية البيع');
   const paid = Math.min(tx.paidAmount ?? total, total);
 
@@ -190,7 +334,7 @@ export async function executeVoiceTransaction(params: {
         unitPrice,
       },
     ],
-    discount: 0,
+    discount,
     amountPaid: paid,
     paymentMethod: tx.paymentMethod,
     customerName: tx.customerName ?? undefined,

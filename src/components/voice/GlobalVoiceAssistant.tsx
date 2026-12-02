@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { Check, CheckCircle2, History, Mic, Square, X, Zap } from 'lucide-react';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge, Button, Card } from '@/components/ui/primitives';
@@ -25,18 +25,35 @@ interface VoiceHistoryItem {
 }
 
 const MAX_VOICE_SECONDS = 15;
-const SILENCE_FINISH_MS = 3000;
-const SPEECH_RMS_THRESHOLD = 0.028;
+const SILENCE_FINISH_MS = 1500;
+const SPEECH_RMS_THRESHOLD = 0.026;
 
 function canAutoExecute(tx: ExtractedTransaction): boolean {
   if (tx.intent === 'navigate') return Boolean(tx.targetRoute);
+  if (
+    tx.intent === 'query_summary' ||
+    tx.intent === 'toggle_theme' ||
+    tx.intent === 'change_language' ||
+    tx.intent === 'update_settings' ||
+    tx.intent === 'sync_data' ||
+    tx.intent === 'void_last_sale' ||
+    tx.intent === 'void_last_expense'
+  ) {
+    return true;
+  }
   if (tx.intent === 'sale') {
     return (tx.totalAmount ?? 0) > 0 || Boolean((tx.productName || '').trim() && (tx.quantity ?? 0) > 0);
   }
   if (tx.intent === 'expense') return (tx.totalAmount ?? 0) > 0;
-  if (tx.intent === 'create_customer') return Boolean((tx.customerName || '').trim());
-  if (tx.intent === 'create_product') return Boolean((tx.productName || '').trim());
-  if (tx.intent === 'stock_addition') return Boolean((tx.productName || '').trim()) && (tx.quantity ?? 0) > 0;
+  if (tx.intent === 'create_customer' || tx.intent === 'update_customer') {
+    return Boolean((tx.customerName || '').trim());
+  }
+  if (tx.intent === 'create_product' || tx.intent === 'update_product') {
+    return Boolean((tx.productName || '').trim());
+  }
+  if (tx.intent === 'stock_addition' || tx.intent === 'stock_deduction') {
+    return Boolean((tx.productName || '').trim()) && (tx.quantity ?? 0) > 0;
+  }
   return false;
 }
 
@@ -64,7 +81,17 @@ function blobToBase64(blob: Blob): Promise<string> {
 
 export function GlobalVoiceAssistant() {
   const router = useRouter();
-  const { isOnline, showToast, refreshWorkspaceMode } = useApp();
+  const pathname = usePathname();
+  const {
+    isOnline,
+    showToast,
+    refreshWorkspaceMode,
+    resolvedTheme,
+    setTheme,
+    setLanguage,
+    setCurrency,
+    syncOfflineDrafts,
+  } = useApp();
 
   const [armed, setArmed] = useState(false);
   const [orbOpen, setOrbOpen] = useState(false);
@@ -148,6 +175,13 @@ export function GlobalVoiceAssistant() {
           tx: txToRun,
           isOnline,
           products: productsCacheRef.current,
+          ui: {
+            resolvedTheme,
+            setTheme,
+            setLanguage,
+            setCurrency,
+            syncOfflineDrafts,
+          },
         });
         message = res.messageAr;
         if (typeof window !== 'undefined') {
@@ -196,6 +230,7 @@ export function GlobalVoiceAssistant() {
           context: {
             productNames: productsCacheRef.current.slice(0, 40).map((p) => p.name),
             customerNames: customersCacheRef.current.slice(0, 40).map((c) => c.name),
+            currentPath: pathname,
           },
         }),
       });
@@ -263,7 +298,9 @@ export function GlobalVoiceAssistant() {
     if (!stream || recordingRef.current || processingRef.current || !armedRef.current) return;
 
     const mimeType = pickSupportedAudioMime();
-    const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    const rec = mimeType
+      ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 16000 })
+      : new MediaRecorder(stream, { audioBitsPerSecond: 16000 });
     chunksRef.current = [];
     hasSpokenRef.current = false;
     recordStartedAtRef.current = Date.now();

@@ -135,7 +135,7 @@ export function VoiceOrbOverlay({
                 {statusLabel}
               </p>
               <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
-                اتكلم بالعامية براحتك — هيتنفذ تلقائيًا بعد 3 ثواني صمت أو اضغط على الكرة للتنفيذ فورًا
+                اتكلم بالعامية براحتك — هيتنفذ تلقائيًا فور سكوتك أو اضغط على الكرة للتنفيذ الفوري
               </p>
             </div>
 
