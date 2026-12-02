@@ -261,7 +261,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }
 
-    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'];
     const liveStateLines: string[] = [];
     if (context?.products?.length) {
       liveStateLines.push(`Products(name,price,stock): ${JSON.stringify(context.products)}`);
@@ -317,7 +317,7 @@ Full-System Agent Rules:
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(audioBase64 ? 5500 : 3500),
+          signal: AbortSignal.timeout(audioBase64 ? 9500 : 4000),
           body: JSON.stringify({
             contents: [{ parts }],
             generationConfig: {
@@ -345,7 +345,12 @@ Full-System Agent Rules:
       return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }
 
-    const validated = aiAgentResponseSchema.safeParse(JSON.parse(rawText));
+    const cleanedJson = rawText
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const validated = aiAgentResponseSchema.safeParse(JSON.parse(cleanedJson));
     if (!validated.success) {
       return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }

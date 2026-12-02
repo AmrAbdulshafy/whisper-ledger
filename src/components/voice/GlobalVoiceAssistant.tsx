@@ -25,8 +25,8 @@ interface VoiceHistoryItem {
 }
 
 const MAX_VOICE_SECONDS = 15;
-const SILENCE_FINISH_MS = 1500;
-const SPEECH_RMS_THRESHOLD = 0.026;
+const SILENCE_FINISH_MS = 1800;
+const SPEECH_RMS_THRESHOLD = 0.012;
 
 function canExecuteSingle(tx: ExtractedTransaction): boolean {
   if (tx.intent === 'navigate') return Boolean(tx.targetRoute);
@@ -276,6 +276,9 @@ export function GlobalVoiceAssistant() {
       const heard = (parsedTx.rawTranscript || '').trim();
 
       if (parsedTx.intent === 'unknown' && (parsedTx.confidence ?? 0) < 0.3) {
+        if (heard) {
+          showToast(`لم أفهم الأمر: "${heard}"`, 'info');
+        }
         return;
       }
 
@@ -325,9 +328,18 @@ export function GlobalVoiceAssistant() {
     if (!stream || recordingRef.current || processingRef.current || !armedRef.current) return;
 
     const mimeType = pickSupportedAudioMime();
-    const rec = mimeType
-      ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 16000 })
-      : new MediaRecorder(stream, { audioBitsPerSecond: 16000 });
+    let rec: MediaRecorder;
+    try {
+      rec = mimeType
+        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 16000 })
+        : new MediaRecorder(stream, { audioBitsPerSecond: 16000 });
+    } catch {
+      try {
+        rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      } catch {
+        rec = new MediaRecorder(stream);
+      }
+    }
     chunksRef.current = [];
     hasSpokenRef.current = false;
     recordStartedAtRef.current = Date.now();
@@ -392,7 +404,7 @@ export function GlobalVoiceAssistant() {
           // User opened orb but didn't speak for 6s -> close orb back to standby
           stopRecordingAndSend();
         }
-      } else if (!processingRef.current && rms > SPEECH_RMS_THRESHOLD * 1.15) {
+      } else if (!processingRef.current && rms > SPEECH_RMS_THRESHOLD * 1.6) {
         // Wake-up from standby when user starts speaking ("يا جن ...")!
         startActiveRecording();
         hasSpokenRef.current = true;
@@ -419,6 +431,9 @@ export function GlobalVoiceAssistant() {
 
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 512;
