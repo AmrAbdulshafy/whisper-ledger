@@ -196,7 +196,7 @@ export function VoiceOrbOverlay({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.94 }}
             transition={{ duration: 0.18 }}
-            className="pointer-events-auto w-[88vw] max-w-sm px-4 py-3 rounded-2xl bg-white/90 dark:bg-zinc-900/92 border border-black/10 dark:border-white/15 backdrop-blur-2xl shadow-2xl space-y-2"
+            className="pointer-events-auto w-[88vw] max-w-sm px-4 py-3 rounded-2xl bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-white/15 backdrop-blur-2xl shadow-[0_18px_48px_rgba(9,9,11,0.14)] dark:shadow-2xl space-y-2"
           >
             <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
               <div className="flex items-center gap-1.5">
