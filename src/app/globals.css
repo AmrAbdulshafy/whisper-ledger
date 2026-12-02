@@ -3,35 +3,35 @@
 @tailwind utilities;
 
 :root {
-  --bg-primary: #F1F3F6;
+  --bg-primary: #F4F5F7;
   --bg-secondary: #FFFFFF;
-  --bg-elevated: #E8ECF1;
-  --bg-higher: #DCE2E9;
-  --border-subtle: rgba(32, 38, 48, 0.09);
-  --text-primary: #202630;
-  --text-secondary: #737E89;
-  --accent: #159B64;
+  --bg-elevated: #ECEEF2;
+  --bg-higher: #DFE3EA;
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --text-primary: #09090B;
+  --text-secondary: #64748B;
+  --accent: #09090B;
   --accent-foreground: #FFFFFF;
-  --status-success: #159B64;
+  --status-success: #09090B;
   --status-error: #D94F4F;
   --status-warning: #C98A2B;
-  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-bg: rgba(255, 255, 255, 0.78);
 }
 
 .dark {
-  --bg-primary: #111315;
-  --bg-secondary: #181B1E;
-  --bg-elevated: #202428;
-  --bg-higher: #292E33;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --text-primary: #F5F7F9;
-  --text-secondary: #A0A8B1;
-  --accent: #65D6A0;
-  --accent-foreground: #0D1913;
-  --status-success: #65D6A0;
+  --bg-primary: #050507;
+  --bg-secondary: #0D0D11;
+  --bg-elevated: #16161C;
+  --bg-higher: #22222A;
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --text-primary: #FAFAFA;
+  --text-secondary: #A1A1AA;
+  --accent: #FFFFFF;
+  --accent-foreground: #09090B;
+  --status-success: #E4E4E7;
   --status-error: #F27474;
   --status-warning: #E5B567;
-  --glass-bg: rgba(32, 36, 40, 0.78);
+  --glass-bg: rgba(13, 13, 17, 0.82);
 }
 
 html,
@@ -61,11 +61,11 @@ body {
 @keyframes voicePulse {
   0%, 100% {
     transform: scale(1);
-    box-shadow: 0 0 0 0 rgba(101, 214, 160, 0.45);
+    box-shadow: 0 0 0 0 rgba(9, 9, 11, 0.35);
   }
   50% {
     transform: scale(1.06);
-    box-shadow: 0 0 0 18px rgba(101, 214, 160, 0);
+    box-shadow: 0 0 0 18px rgba(9, 9, 11, 0);
   }
 }
 

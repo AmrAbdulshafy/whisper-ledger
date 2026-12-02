@@ -41,7 +41,7 @@ const config: Config = {
       },
       boxShadow: {
         glass: "0 8px 32px rgba(15, 23, 42, 0.08)",
-        "glow-accent": "0 0 24px rgba(101, 214, 160, 0.24)",
+        "glow-accent": "0 0 24px rgba(9, 9, 11, 0.22)",
       },
     },
   },

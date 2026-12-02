@@ -2,14 +2,13 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Check, CheckCircle2, Mic, Square, X, Zap } from 'lucide-react';
+import { Check, CheckCircle2, History, Mic, Square, X, Zap } from 'lucide-react';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge, Button, Card } from '@/components/ui/primitives';
+import { VoiceOrbOverlay } from '@/components/voice/VoiceOrbOverlay';
 import { repository } from '@/lib/data/repository';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { Customer, Product } from '@/lib/data/types';
-import { parseVoiceTranscript } from '@/lib/voice/parser';
-import { stripExecuteTrigger, tryInstantClientParse } from '@/lib/voice/instant-parser';
 import { ExtractedTransaction } from '@/lib/voice/types';
 import {
   buildArabicFinalSummary,
@@ -18,18 +17,6 @@ import {
   isCancelUtterance,
 } from '@/lib/voice/executor';
 
-interface SpeechRec {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((e: { results: ArrayLike<{ isFinal?: boolean; 0: { transcript: string } }> }) => void) | null;
-  onerror: ((e: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-
 interface VoiceHistoryItem {
   id: string;
   summary: string;
@@ -37,11 +24,14 @@ interface VoiceHistoryItem {
   time: string;
 }
 
+const MAX_VOICE_SECONDS = 15;
+const SILENCE_FINISH_MS = 3000;
+const SPEECH_RMS_THRESHOLD = 0.028;
+
 function canAutoExecute(tx: ExtractedTransaction): boolean {
+  if (tx.intent === 'navigate') return Boolean(tx.targetRoute);
   if (tx.intent === 'sale') {
-    const qty = tx.quantity ?? 1;
-    const total = tx.totalAmount ?? (tx.unitPrice ? qty * tx.unitPrice : 0);
-    return total > 0;
+    return (tx.totalAmount ?? 0) > 0 || Boolean((tx.productName || '').trim() && (tx.quantity ?? 0) > 0);
   }
   if (tx.intent === 'expense') return (tx.totalAmount ?? 0) > 0;
   if (tx.intent === 'create_customer') return Boolean((tx.customerName || '').trim());
@@ -50,29 +40,64 @@ function canAutoExecute(tx: ExtractedTransaction): boolean {
   return false;
 }
 
+function pickSupportedAudioMime(): string {
+  if (typeof MediaRecorder === 'undefined') return 'audio/webm';
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  for (const m of candidates) {
+    if (MediaRecorder.isTypeSupported(m)) return m;
+  }
+  return '';
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
 export function GlobalVoiceAssistant() {
   const router = useRouter();
-  const { voiceLocale, isOnline, showToast, refreshWorkspaceMode } = useApp();
-  const [open, setOpen] = useState(false);
-  const [listening, setListening] = useState(false);
+  const { isOnline, showToast, refreshWorkspaceMode } = useApp();
+
+  const [armed, setArmed] = useState(false);
+  const [orbOpen, setOrbOpen] = useState(false);
+  const [recording, setRecording] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [autoExecute, setAutoExecute] = useState(true);
-  const [transcript, setTranscript] = useState('');
+  const [showHistory, setShowHistory] = useState(false);
+  const [volume, setVolume] = useState(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [statusLabel, setStatusLabel] = useState('اتكلم يا فندم، جن بيسمعك...');
   const [pendingTx, setPendingTx] = useState<ExtractedTransaction | null>(null);
-  const [activeCard, setActiveCard] = useState<ExtractedTransaction | null>(null);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
   const [history, setHistory] = useState<VoiceHistoryItem[]>([]);
 
-  const recRef = useRef<SpeechRec | null>(null);
-  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const keepOpenRef = useRef(false);
-  const speechBufferRef = useRef('');
-  const pendingCmdRef = useRef('');
-  const finalizeModeRef = useRef<'none' | 'trigger' | 'silence' | 'manual'>('none');
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<BlobPart[]>([]);
+  const rafRef = useRef<number | null>(null);
+  const secIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const armedRef = useRef(false);
+  const recordingRef = useRef(false);
+  const processingRef = useRef(false);
+  const hasSpokenRef = useRef(false);
+  const lastVoiceAtRef = useRef(0);
+  const recordStartedAtRef = useRef(0);
   const pendingRef = useRef<ExtractedTransaction | null>(null);
   const productsCacheRef = useRef<Product[]>([]);
   const customersCacheRef = useRef<Customer[]>([]);
+
   pendingRef.current = pendingTx;
 
   const preloadCatalog = () => {
@@ -103,135 +128,103 @@ export function GlobalVoiceAssistant() {
       : null;
 
     return () => {
-      keepOpenRef.current = false;
-      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-      recRef.current?.abort();
+      disarmMic();
       if (channel && supabase) {
         void supabase.removeChannel(channel);
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const resumeIfKeepOpen = () => {
-    if (keepOpenRef.current) {
-      setTimeout(() => {
-        if (keepOpenRef.current) startContinuousListen();
-      }, 120);
-    }
-  };
 
   const approveAndRun = async (txToRun: ExtractedTransaction) => {
     setExecuting(true);
-    setActiveCard(txToRun);
     try {
-      const res = await executeVoiceTransaction({
-        tx: txToRun,
-        products: productsCacheRef.current,
-        isOnline,
-      });
-      setDoneMsg(res.messageAr);
-      setPendingTx(null);
-      setHistory((prev) => [
-        {
-          id: `${Date.now()}`,
-          summary: buildArabicFinalSummary(txToRun),
-          status: 'done',
-          time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-        },
-        ...prev.slice(0, 4),
-      ]);
-      showToast(res.messageAr, 'success');
-      // Real-time UI sync across open views
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('wl-data-updated'));
+      let message = '';
+      if (txToRun.intent === 'navigate' && txToRun.targetRoute) {
+        router.push(txToRun.targetRoute);
+        message = txToRun.actionSummaryAr || `تم الانتقال إلى ${txToRun.targetRoute}`;
+      } else {
+        const res = await executeVoiceTransaction({
+          tx: txToRun,
+          isOnline,
+          products: productsCacheRef.current,
+        });
+        message = res.messageAr;
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('wl-data-updated'));
+        }
+        preloadCatalog();
+        void refreshWorkspaceMode();
       }
-      refreshWorkspaceMode();
-      router.refresh();
-      preloadCatalog();
+
+      const now = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+      setDoneMsg(message);
+      setPendingTx(null);
+      setHistory((prev) => [{ id: crypto.randomUUID(), summary: message, status: 'done', time: now }, ...prev.slice(0, 7)]);
+      showToast(message, 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'تعذر تنفيذ العملية';
+      const msg = err instanceof Error ? err.message : 'تعذر تنفيذ الأمر الصوتي';
+      const now = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+      setHistory((prev) => [{ id: crypto.randomUUID(), summary: msg, status: 'error', time: now }, ...prev.slice(0, 7)]);
       showToast(msg, 'error');
-      setHistory((prev) => [
-        {
-          id: `${Date.now()}`,
-          summary: `${buildArabicFinalSummary(txToRun)} — ${msg}`,
-          status: 'error',
-          time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-        },
-        ...prev.slice(0, 4),
-      ]);
     } finally {
       setExecuting(false);
-      resumeIfKeepOpen();
     }
   };
 
-  const handleUtterance = async (text: string) => {
-    const clean = text.trim();
-    if (!clean) {
-      resumeIfKeepOpen();
+  const processRecordedAudio = async (blob: Blob, mimeType: string) => {
+    if (blob.size < 1800 || !hasSpokenRef.current) {
+      // Pure silence or tiny click — close orb silently and stay armed
+      setOrbOpen(false);
+      setProcessing(false);
+      processingRef.current = false;
       return;
     }
 
-    if (pendingRef.current) {
-      if (isApprovalUtterance(clean)) {
-        await approveAndRun(pendingRef.current);
-        return;
-      }
-      if (isCancelUtterance(clean)) {
-        setPendingTx(null);
-        setActiveCard(null);
-        setDoneMsg('تم الإلغاء.');
-        resumeIfKeepOpen();
-        return;
-      }
-    }
-
     setProcessing(true);
-    setDoneMsg(null);
+    processingRef.current = true;
+    setStatusLabel('جن بيفهم الأمر...');
+
     try {
-      // Sub-second (< 2ms) local fast-path before hitting network AI
-      let parsedTx: ExtractedTransaction | null = tryInstantClientParse(clean);
-      if (!parsedTx) {
-        if (isOnline) {
-          const res = await fetch('/api/voice/extract', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              transcript: clean,
-              context: {
-                productNames: productsCacheRef.current.slice(0, 35).map((p) => p.name),
-                customerNames: customersCacheRef.current.slice(0, 35).map((c) => c.name),
-              },
-            }),
-          });
-          parsedTx = res.ok ? ((await res.json()) as ExtractedTransaction) : parseVoiceTranscript(clean);
-        } else {
-          parsedTx = parseVoiceTranscript(clean);
-        }
-      }
+      const audioBase64 = await blobToBase64(blob);
+      const res = await fetch('/api/voice/extract', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audioBase64,
+          audioMimeType: mimeType || 'audio/webm',
+          context: {
+            productNames: productsCacheRef.current.slice(0, 40).map((p) => p.name),
+            customerNames: customersCacheRef.current.slice(0, 40).map((c) => c.name),
+          },
+        }),
+      });
 
-      setActiveCard(parsedTx);
+      // Hide the center orb as soon as AI finishes listening/parsing
+      setOrbOpen(false);
+      setProcessing(false);
+      processingRef.current = false;
 
-      if (parsedTx.intent === 'navigate' && parsedTx.targetRoute) {
-        const msg = parsedTx.actionSummaryAr || 'تم الفتح';
-        setDoneMsg(msg);
-        setPendingTx(null);
-        router.push(parsedTx.targetRoute);
-        resumeIfKeepOpen();
+      if (!res.ok) {
+        showToast('تعذر تحليل الصوت، جرب تاني', 'error');
         return;
       }
 
-      if (parsedTx.intent === 'approve' && pendingRef.current) {
+      const parsedTx = (await res.json()) as ExtractedTransaction;
+      const heard = (parsedTx.rawTranscript || '').trim();
+
+      if (parsedTx.intent === 'unknown' && (parsedTx.confidence ?? 0) < 0.3) {
+        return;
+      }
+
+      if ((parsedTx.intent === 'approve' || isApprovalUtterance(heard)) && pendingRef.current) {
         await approveAndRun(pendingRef.current);
         return;
       }
 
-      if (parsedTx.intent === 'cancel') {
+      if ((parsedTx.intent === 'cancel' || isCancelUtterance(heard)) && pendingRef.current) {
         setPendingTx(null);
-        setActiveCard(null);
         setDoneMsg('تم الإلغاء.');
-        resumeIfKeepOpen();
         return;
       }
 
@@ -241,255 +234,303 @@ export function GlobalVoiceAssistant() {
       }
 
       setPendingTx(parsedTx);
-      resumeIfKeepOpen();
     } catch {
-      showToast('تعذر فهم الأمر الصوتي', 'error');
-      resumeIfKeepOpen();
-    } finally {
+      setOrbOpen(false);
       setProcessing(false);
+      processingRef.current = false;
+      showToast('حصلت مشكلة في الشبكة، جرب تاني', 'error');
     }
   };
 
-  const startContinuousListen = () => {
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRec;
-      webkitSpeechRecognition?: new () => SpeechRec;
-    };
-    const SR = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SR) {
-      showToast('التعرف الصوتي غير مدعوم في هذا المتصفح', 'error');
-      keepOpenRef.current = false;
-      return;
+  const stopRecordingAndSend = () => {
+    if (!recordingRef.current) return;
+    recordingRef.current = false;
+    setRecording(false);
+    if (secIntervalRef.current) {
+      clearInterval(secIntervalRef.current);
+      secIntervalRef.current = null;
     }
-    setOpen(true);
-    const rec = new SR();
-    rec.lang = voiceLocale || 'ar-EG';
-    rec.continuous = true;
-    rec.interimResults = true;
-    let latest = speechBufferRef.current;
+    const rec = recorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {}
+    }
+  };
 
-    const scheduleThreeSecondSilence = () => {
-      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = setTimeout(() => {
-        finalizeModeRef.current = 'silence';
-        pendingCmdRef.current = latest || speechBufferRef.current;
-        try {
-          recRef.current?.stop();
-        } catch {}
-      }, 3000);
-    };
+  const startActiveRecording = () => {
+    const stream = streamRef.current;
+    if (!stream || recordingRef.current || processingRef.current || !armedRef.current) return;
 
-    rec.onresult = (e) => {
-      let sessionTxt = '';
-      for (let i = 0; i < e.results.length; i++) {
-        sessionTxt += e.results[i][0].transcript + ' ';
-      }
-      const combined = [speechBufferRef.current, sessionTxt.trim()].filter(Boolean).join(' ').trim();
-      latest = combined;
-      setTranscript(combined);
+    const mimeType = pickSupportedAudioMime();
+    const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    chunksRef.current = [];
+    hasSpokenRef.current = false;
+    recordStartedAtRef.current = Date.now();
+    lastVoiceAtRef.current = Date.now();
+    setElapsedSec(0);
+    setStatusLabel('بيسمعك الآن... اتكلم بالعامية');
+    setOrbOpen(true);
+    setRecording(true);
+    recordingRef.current = true;
 
-      const { clean, hasTrigger } = stripExecuteTrigger(combined);
-      if (hasTrigger) {
-        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-        finalizeModeRef.current = 'trigger';
-        pendingCmdRef.current = clean;
-        try {
-          rec.stop();
-        } catch {}
-        return;
-      }
-
-      scheduleThreeSecondSilence();
-    };
-
-    rec.onerror = (e) => {
-      setListening(false);
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-        keepOpenRef.current = false;
-      } else if (finalizeModeRef.current === 'none' && keepOpenRef.current) {
-        speechBufferRef.current = latest || speechBufferRef.current;
-        setTimeout(() => {
-          if (keepOpenRef.current) startContinuousListen();
-        }, 40);
+    rec.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        chunksRef.current.push(ev.data);
       }
     };
 
-    rec.onend = () => {
-      setListening(false);
-      if (finalizeModeRef.current === 'trigger' || finalizeModeRef.current === 'silence') {
-        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-        const cmd = (pendingCmdRef.current || latest || speechBufferRef.current).trim();
-        speechBufferRef.current = '';
-        pendingCmdRef.current = '';
-        finalizeModeRef.current = 'none';
-        if (cmd) {
-          void handleUtterance(cmd);
-        } else {
-          resumeIfKeepOpen();
+    rec.onstop = () => {
+      const finalMime = rec.mimeType || mimeType || 'audio/webm';
+      const blob = new Blob(chunksRef.current, { type: finalMime });
+      chunksRef.current = [];
+      void processRecordedAudio(blob, finalMime);
+    };
+
+    recorderRef.current = rec;
+    rec.start(250);
+
+    if (secIntervalRef.current) clearInterval(secIntervalRef.current);
+    secIntervalRef.current = setInterval(() => {
+      const sec = Math.floor((Date.now() - recordStartedAtRef.current) / 1000);
+      setElapsedSec(sec);
+      if (sec >= MAX_VOICE_SECONDS) {
+        stopRecordingAndSend();
+      }
+    }, 250);
+  };
+
+  const startVadLoop = () => {
+    const analyser = analyserRef.current;
+    if (!analyser) return;
+    const buffer = new Uint8Array(analyser.fftSize);
+
+    const tick = () => {
+      if (!armedRef.current) return;
+      analyser.getByteTimeDomainData(buffer);
+      let sum = 0;
+      for (let i = 0; i < buffer.length; i++) {
+        const v = (buffer[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / buffer.length);
+      const normalized = Math.min(1, rms * 5.5);
+      setVolume((prev) => prev * 0.6 + normalized * 0.4);
+
+      const now = Date.now();
+      if (recordingRef.current) {
+        if (rms > SPEECH_RMS_THRESHOLD) {
+          hasSpokenRef.current = true;
+          lastVoiceAtRef.current = now;
+        } else if (hasSpokenRef.current && now - lastVoiceAtRef.current >= SILENCE_FINISH_MS) {
+          stopRecordingAndSend();
+        } else if (!hasSpokenRef.current && now - recordStartedAtRef.current >= 6000) {
+          // User opened orb but didn't speak for 6s -> close orb back to standby
+          stopRecordingAndSend();
         }
-        return;
+      } else if (!processingRef.current && rms > SPEECH_RMS_THRESHOLD * 1.15) {
+        // Wake-up from standby when user starts speaking ("يا جن ...")!
+        startActiveRecording();
+        hasSpokenRef.current = true;
+        lastVoiceAtRef.current = now;
       }
 
-      if (finalizeModeRef.current === 'manual') {
-        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-        speechBufferRef.current = '';
-        pendingCmdRef.current = '';
-        finalizeModeRef.current = 'none';
-        return;
-      }
-
-      // Premature browser onend during a mid-sentence pause: keep buffer & 3s timer alive
-      speechBufferRef.current = latest || speechBufferRef.current;
-      if (keepOpenRef.current) {
-        setTimeout(() => {
-          if (keepOpenRef.current) startContinuousListen();
-        }, 20);
-      }
+      rafRef.current = requestAnimationFrame(tick);
     };
-    recRef.current = rec;
+
+    rafRef.current = requestAnimationFrame(tick);
+  };
+
+  const armMicAndOpenOrb = async () => {
     try {
-      rec.start();
-      setListening(true);
+      preloadCatalog();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      streamRef.current = stream;
+
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+
+      audioCtxRef.current = ctx;
+      analyserRef.current = analyser;
+      armedRef.current = true;
+      setArmed(true);
+      setDoneMsg(null);
+
+      startVadLoop();
+      startActiveRecording();
     } catch {
-      setListening(false);
+      showToast('من فضلك اسمح باستخدام الميكروفون من المتصفح', 'error');
+      disarmMic();
     }
   };
 
-  const stopAllListening = () => {
-    keepOpenRef.current = false;
-    finalizeModeRef.current = 'manual';
-    speechBufferRef.current = '';
-    pendingCmdRef.current = '';
-    if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-    recRef.current?.abort();
-    setListening(false);
+  const disarmMic = () => {
+    armedRef.current = false;
+    recordingRef.current = false;
+    processingRef.current = false;
+    setArmed(false);
+    setRecording(false);
+    setOrbOpen(false);
+    setProcessing(false);
+    setVolume(0);
+
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    if (secIntervalRef.current) clearInterval(secIntervalRef.current);
+    try {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop();
+      }
+    } catch {}
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    void audioCtxRef.current?.close().catch(() => {});
+    audioCtxRef.current = null;
+    analyserRef.current = null;
   };
 
   const toggleGlobalMic = () => {
-    if (keepOpenRef.current || listening) {
-      stopAllListening();
+    if (armedRef.current) {
+      disarmMic();
     } else {
-      preloadCatalog();
-      keepOpenRef.current = true;
-      speechBufferRef.current = '';
-      pendingCmdRef.current = '';
-      finalizeModeRef.current = 'none';
-      setDoneMsg(null);
-      startContinuousListen();
+      void armMicAndOpenOrb();
     }
   };
 
   return (
-    <div className="fixed bottom-20 md:bottom-6 end-4 z-40 flex flex-col items-end gap-2">
-      {open ? (
-        <Card glass className="w-[92vw] sm:w-[420px] p-4 space-y-3 shadow-2xl border border-accent/30">
-          {/* Header */}
-          <div className="flex items-center justify-between gap-2">
+    <>
+      {/* Full-screen 3D Animated Orb when actively listening/processing */}
+      <VoiceOrbOverlay
+        visible={orbOpen}
+        listening={recording}
+        processing={processing}
+        volume={volume}
+        elapsedSec={elapsedSec}
+        maxSec={MAX_VOICE_SECONDS}
+        statusLabel={statusLabel}
+        onFinishNow={() => {
+          hasSpokenRef.current = true;
+          stopRecordingAndSend();
+        }}
+        onClose={disarmMic}
+        onToggleHistory={() => {
+          setShowHistory((v) => !v);
+          setOrbOpen(false);
+        }}
+      />
+
+      {/* Floating Bottom Corner Dock (Standby status, approval card, history & mic toggle) */}
+      <div className="fixed bottom-20 md:bottom-6 end-4 z-40 flex flex-col items-end gap-2">
+        {pendingTx ? (
+          <Card glass className="w-[88vw] sm:w-[360px] p-3.5 space-y-2.5 shadow-2xl border border-border">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-foreground">تأكيد التنفيذ</span>
+              <Badge tone="accent">{pendingTx.intent}</Badge>
+            </div>
+            <div className="text-xs font-bold text-foreground">{buildArabicFinalSummary(pendingTx)}</div>
             <div className="flex items-center gap-2">
-              <span className={`w-2.5 h-2.5 rounded-full ${listening ? 'bg-red-500 animate-ping' : 'bg-emerald-500'}`} />
-              <span className="text-xs font-bold text-foreground">
-                شاشة الفويس المباشرة {listening ? '• يسمع الآن' : ''}
-              </span>
+              <Button size="sm" onClick={() => void approveAndRun(pendingTx)} disabled={executing}>
+                <Check className="w-3.5 h-3.5" />
+                موافق وتنفيذ
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setPendingTx(null)}>
+                إلغاء
+              </Button>
             </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setAutoExecute((v) => !v)}
-                className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold flex items-center gap-1 ${
-                  autoExecute ? 'bg-emerald-500/15 text-emerald-400' : 'bg-surface-elevated text-muted-foreground'
-                }`}
-              >
-                <Zap className="w-3 h-3" />
-                {autoExecute ? 'تنفيذ فوري' : 'بموافقة'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  stopAllListening();
-                  setOpen(false);
-                }}
-                className="p-1 rounded-lg text-muted-foreground hover:text-foreground"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
+          </Card>
+        ) : null}
 
-          {/* Live Speech Box */}
-          <div className="p-3 rounded-xl bg-surface-elevated space-y-1">
-            <div className="text-[10px] text-muted-foreground">الكلام الملتقط:</div>
-            <div className="text-xs font-medium text-foreground min-h-[1.25rem]">
-              {transcript ? `“${transcript}”` : 'اتكلم براحتك بالعامية — قل «نفذ» للتنفيذ الفوري أو اسكت 3 ثواني...'}
-            </div>
-          </div>
-
-          {/* Live Action Card */}
-          {processing || executing ? (
-            <div className="p-2.5 rounded-xl bg-accent/10 text-accent text-xs font-semibold">
-              {executing ? 'جارٍ التسجيل والمزامنة الفورية...' : 'جارٍ الفهم...'}
-            </div>
-          ) : activeCard ? (
-            <div className="p-3 rounded-xl bg-accent/10 border border-accent/25 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-accent">المطلوب تنفيذه</span>
-                <Badge tone="accent">{activeCard.intent}</Badge>
+        {showHistory ? (
+          <Card glass className="w-[88vw] sm:w-[360px] p-3.5 space-y-2.5 shadow-2xl border border-border">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-foreground">سجل أوامر جن</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAutoExecute((v) => !v)}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold flex items-center gap-1 ${
+                    autoExecute ? 'bg-accent text-accent-foreground' : 'bg-surface-elevated text-muted-foreground'
+                  }`}
+                >
+                  <Zap className="w-3 h-3" />
+                  {autoExecute ? 'تنفيذ فوري' : 'بموافقة'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowHistory(false)}
+                  className="p-1 rounded-lg text-muted-foreground hover:text-foreground"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <div className="text-xs font-bold text-foreground">
-                {buildArabicFinalSummary(activeCard)}
+            </div>
+            {doneMsg ? (
+              <div className="p-2 rounded-lg bg-surface-elevated text-xs font-semibold flex items-center gap-1.5 text-foreground">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{doneMsg}</span>
               </div>
-              {pendingTx ? (
-                <div className="flex items-center gap-2 pt-1">
-                  <Button size="sm" onClick={() => void approveAndRun(pendingTx)} disabled={executing}>
-                    <Check className="w-3.5 h-3.5" />
-                    موافق وتنفيذ
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => { setPendingTx(null); setActiveCard(null); }}>
-                    إلغاء
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          {doneMsg ? (
-            <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-400 text-xs font-semibold flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{doneMsg}</span>
-            </div>
-          ) : null}
-
-          {/* Recent Voice Actions Screen Log */}
-          {history.length > 0 ? (
-            <div className="border-t border-border pt-2 space-y-1.5">
-              <div className="text-[10px] font-semibold text-muted-foreground">سجل التنفيذ اللحظي:</div>
-              <div className="space-y-1 max-h-28 overflow-y-auto">
-                {history.map((item) => (
+            ) : null}
+            <div className="space-y-1 max-h-36 overflow-y-auto">
+              {history.length === 0 ? (
+                <p className="text-[11px] text-muted-foreground">لا توجد أوامر منفذة بعد.</p>
+              ) : (
+                history.map((item) => (
                   <div key={item.id} className="flex items-center justify-between gap-2 text-[11px] px-2 py-1 rounded-lg bg-surface-elevated">
                     <span className={item.status === 'done' ? 'text-foreground truncate' : 'text-red-400 truncate'}>
                       {item.summary}
                     </span>
                     <span className="text-[10px] text-muted-foreground shrink-0">{item.time}</span>
                   </div>
-                ))}
-              </div>
+                ))
+              )}
             </div>
-          ) : null}
-        </Card>
-      ) : null}
+          </Card>
+        ) : null}
 
-      <button
-        type="button"
-        onClick={toggleGlobalMic}
-        title={listening || keepOpenRef.current ? 'إيقاف المايك' : 'تشغيل شاشة الفويس المستمرة'}
-        className={`w-12 h-12 rounded-full flex items-center justify-center shadow-lg transition-all ${
-          listening || keepOpenRef.current
-            ? 'bg-red-500 text-white animate-pulse'
-            : 'bg-accent text-accent-foreground hover:scale-105'
-        }`}
-      >
-        {listening || keepOpenRef.current ? <Square className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-      </button>
-    </div>
+        <div className="flex items-center gap-2">
+          {armed && !orbOpen ? (
+            <button
+              type="button"
+              onClick={startActiveRecording}
+              className="px-3 py-1.5 rounded-full bg-surface border border-border shadow-md text-[11px] font-semibold text-foreground flex items-center gap-1.5"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+              <span>جن جاهز — اتكلم لفتحه</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => setShowHistory((v) => !v)}
+            title="سجل الأوامر الصوتية"
+            className="w-10 h-10 rounded-full bg-surface border border-border text-foreground shadow-md flex items-center justify-center hover:scale-105 transition-transform"
+          >
+            <History className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleGlobalMic}
+            title={armed ? 'إيقاف المايك' : 'تشغيل جن الصوتي'}
+            className={`w-12 h-12 rounded-full flex items-center justify-center shadow-lg transition-all ${
+              armed
+                ? 'bg-red-500 text-white animate-pulse'
+                : 'bg-accent text-accent-foreground hover:scale-105'
+            }`}
+          >
+            {armed ? <Square className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+          </button>
+        </div>
+      </div>
+    </>
   );
 }

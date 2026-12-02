@@ -3,16 +3,22 @@ import { z } from 'zod';
 import { parseVoiceTranscript } from '@/lib/voice/parser';
 import { isApprovalUtterance, isCancelUtterance } from '@/lib/voice/executor';
 
-const requestSchema = z.object({
-  transcript: z.string().min(1).max(2000),
-  context: z
-    .object({
-      productNames: z.array(z.string()).max(60).optional(),
-      customerNames: z.array(z.string()).max(60).optional(),
-      currentPath: z.string().optional(),
-    })
-    .optional(),
-});
+const requestSchema = z
+  .object({
+    transcript: z.string().max(2000).optional(),
+    audioBase64: z.string().max(2_500_000).optional(),
+    audioMimeType: z.string().max(120).optional(),
+    context: z
+      .object({
+        productNames: z.array(z.string()).max(60).optional(),
+        customerNames: z.array(z.string()).max(60).optional(),
+        currentPath: z.string().optional(),
+      })
+      .optional(),
+  })
+  .refine((d) => Boolean(d.transcript?.trim() || d.audioBase64?.trim()), {
+    message: 'transcript or audioBase64 is required',
+  });
 
 const ROUTE_RULES: Array<{ route: string; labelAr: string; keywords: string[] }> = [
   { route: '/sales', labelAr: 'المبيعات', keywords: ['مبيعات', 'المبيعات', 'فواتير', 'بيع', 'sales'] },
@@ -82,6 +88,7 @@ const aiOutputSchema = z.object({
   currency: z.string().default('EGP'),
   description: z.string().default(''),
   actionSummaryAr: z.string().nullable().default(null),
+  heardText: z.string().nullable().default(null),
   confidence: z.number().min(0).max(1).default(0.85),
   missingFields: z.array(z.string()).default([]),
 });
@@ -91,13 +98,15 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const parsed = requestSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: 'بيانات النص الصوتي غير صالحة' }, { status: 400 });
+      return NextResponse.json({ error: 'بيانات الأمر الصوتي غير صالحة' }, { status: 400 });
     }
 
-    const { transcript, context } = parsed.data;
+    const rawTranscript = (parsed.data.transcript || '').trim();
+    const transcript = rawTranscript.replace(/^(يا\s*جن|ياجن|يا\s*چن|جن)\s+/i, '').trim();
+    const { audioBase64, audioMimeType, context } = parsed.data;
 
-    // Fast-path for voice approval / cancellation / navigation
-    if (isApprovalUtterance(transcript)) {
+    // Fast-path for text voice approval / cancellation / navigation
+    if (transcript && isApprovalUtterance(transcript)) {
       return NextResponse.json({
         intent: 'approve',
         transactionType: 'control',
@@ -147,7 +156,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const navHit = detectDeterministicNavigation(transcript);
+    const navHit = transcript ? detectDeterministicNavigation(transcript) : null;
     if (navHit) {
       return NextResponse.json({
         intent: 'navigate',
@@ -175,18 +184,19 @@ export async function POST(req: NextRequest) {
 
     const apiKey = process.env.AI_API_KEY;
     if (!apiKey) {
-      return NextResponse.json(parseVoiceTranscript(transcript));
+      return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }
 
     const candidateModels = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
     const catalogHint =
       context?.productNames?.length || context?.customerNames?.length
-        ? `\nKnown store products: ${JSON.stringify(context.productNames ?? [])}\nKnown store customers: ${JSON.stringify(context.customerNames ?? [])}\nIf the speech recognition slightly misheard a product or customer name, match it to the closest known item/customer above.`
+        ? `\nKnown store products: ${JSON.stringify(context.productNames ?? [])}\nKnown store customers: ${JSON.stringify(context.customerNames ?? [])}\nMatch any product or customer name to the closest known item/customer above.`
         : '';
-    const prompt = `You are an expert Egyptian Colloquial Arabic (عامية مصرية) voice ERP assistant for Whisper Ledger.
-Understand natural Egyptian slang, spoken Arabic numbers (e.g. اتنين=2, ميتين=200, خمسمية=500, ألف ونص=1500, باكو/تلات تلاف=3000), and mixed Arabic/English words. Fix common Arabic speech-to-text phonetic typos using context.${catalogHint}
+    const prompt = `You are "جن" (Jinn), an ultra-fast Egyptian Colloquial Arabic (عامية مصرية) voice ERP assistant for Whisper Ledger.
+${audioBase64 ? 'Listen directly to the attached Egyptian Arabic audio. Transcribe the clean spoken command into "heardText" (strip wake words like "يا جن" / "جن" and trailing triggers like "نفذ" / "سجل" / "تم"). If the audio is only silence, noise, or has no clear command, return intent="unknown", heardText="", confidence=0.' : `Command: """${transcript}"""`}
+Understand natural Egyptian slang, spoken numbers (اتنين=2, ميتين=200, خمسمية=500, ألف ونص=1500, تلات تلاف=3000), and mixed Arabic/English product names.${catalogHint}
 Return ONLY valid JSON matching:
-{"intent":"sale|expense|stock_addition|create_customer|create_product|navigate|approve|cancel|unknown","targetRoute":"/dashboard|/sales|/products|/customers|/movements|/expenses|/ledger|/reports|/settings|/voice|null","productName":string|null,"quantity":number|null,"unitPrice":number|null,"costPrice":number|null,"totalAmount":number|null,"paidAmount":number|null,"customerName":string|null,"customerPhone":string|null,"expenseCategory":"rent|salaries|transportation|utilities|purchases|marketing|maintenance|food|other"|null,"paymentMethod":"cash|card|wallet|bank|credit|other","currency":"EGP|SAR|USD","description":string,"actionSummaryAr":string,"confidence":number,"missingFields":string[]}
+{"intent":"sale|expense|stock_addition|create_customer|create_product|navigate|approve|cancel|unknown","targetRoute":"/dashboard|/sales|/products|/customers|/movements|/expenses|/ledger|/reports|/settings|/voice|null","productName":string|null,"quantity":number|null,"unitPrice":number|null,"costPrice":number|null,"totalAmount":number|null,"paidAmount":number|null,"customerName":string|null,"customerPhone":string|null,"expenseCategory":"rent|salaries|transportation|utilities|purchases|marketing|maintenance|food|other"|null,"paymentMethod":"cash|card|wallet|bank|credit|other","currency":"EGP|SAR|USD","description":string,"actionSummaryAr":string,"heardText":string|null,"confidence":number,"missingFields":string[]}
 
 Egyptian Arabic mapping rules:
 - Sales ("بعت", "طلعت فاتورة", "عملت أوردر", "أخد مني", "حاسبني على"): intent="sale". If "شكك / آجل / على الحساب / ع النوتة / مدفعش" => paymentMethod="credit", paidAmount=0. If "فودافون كاش / محفظة" => paymentMethod="wallet". If "انستا باي / تحويل" => paymentMethod="bank". If "فيزا / كارت" => paymentMethod="card". If "دفع عربون / دفع نصهم / دفع كذا والباقي عليه" => set paidAmount accurately.
@@ -194,9 +204,20 @@ Egyptian Arabic mapping rules:
 - Stock ("زودت المخزون", "جالي بضاعة", "دخلت المخزن"): intent="stock_addition".
 - New Customer ("ضيف عميل", "سجل زبون جديد"): intent="create_customer".
 - New Product ("ضيف صنف", "عرف منتج جديد"): intent="create_product".
-- Navigation ("وديني على...", "افتحلي...", "وريني...", "خش على..."): intent="navigate" with targetRoute.
-- Always write actionSummaryAr in clear, concise Arabic summarizing the final transaction ready for approval (e.g. "فاتورة بيع: 2 × آيفون بمبلغ 15,000 ج.م (نقدي)").
-Command: """${transcript}"""`;
+- Navigation ("وديني على...", "افتحلي...", "وريني...", "خش على...", "هات..."): intent="navigate" with targetRoute.
+- Approval ("موافق", "تمام", "اعتمد", "نفذ", "سجل", "أيوة"): intent="approve". Cancel ("إلغاء", "لا", "الغى"): intent="cancel".
+- Always write actionSummaryAr in clear, concise Arabic summarizing the final action.`;
+
+    const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+    if (audioBase64) {
+      const cleanMime = (audioMimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+      parts.push({
+        inlineData: {
+          mimeType: cleanMime,
+          data: audioBase64,
+        },
+      });
+    }
 
     let data: { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> } | null = null;
     for (const model of candidateModels) {
@@ -205,13 +226,13 @@ Command: """${transcript}"""`;
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(audioBase64 ? 5500 : 3500),
           body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
+            contents: [{ parts }],
             generationConfig: {
               responseMimeType: 'application/json',
               temperature: 0,
-              maxOutputTokens: 220,
+              maxOutputTokens: 240,
             },
           }),
         }
@@ -226,16 +247,16 @@ Command: """${transcript}"""`;
     }
 
     if (!data) {
-      return NextResponse.json(parseVoiceTranscript(transcript));
+      return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }
     const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!rawText) {
-      return NextResponse.json(parseVoiceTranscript(transcript));
+      return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }
 
     const validated = aiOutputSchema.safeParse(JSON.parse(rawText));
     if (!validated.success) {
-      return NextResponse.json(parseVoiceTranscript(transcript));
+      return NextResponse.json(parseVoiceTranscript(transcript || ''));
     }
 
     const v = validated.data;
@@ -279,11 +300,11 @@ Command: """${transcript}"""`;
       paymentMethod: v.paymentMethod,
       currency: v.currency,
       date: new Date().toISOString().slice(0, 10),
-      description: v.description || transcript,
+      description: v.description || v.heardText || transcript,
       actionSummaryAr: v.actionSummaryAr,
       confidence: v.confidence,
       missingFields: v.missingFields,
-      rawTranscript: transcript,
+      rawTranscript: v.heardText || transcript,
       extractionMode: 'ai',
     });
   } catch {
