@@ -12,13 +12,13 @@ import {
   Home,
   LogOut,
   Menu,
-  Mic,
   Moon,
   Package,
   Receipt,
   RefreshCw,
   Settings,
   ShoppingBag,
+  Sparkles,
   Sun,
   Users,
   WifiOff,
@@ -60,7 +60,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const navItems = [
     { href: '/dashboard', label: t.nav.dashboard, icon: Home },
-    { href: '/voice', label: t.nav.voice, icon: Mic },
     { href: '/sales', label: t.nav.sales, icon: ShoppingBag },
     { href: '/products', label: t.nav.products, icon: Package },
     { href: '/customers', label: t.nav.customers, icon: Users },
@@ -72,7 +71,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   ];
 
   useEffect(() => {
-    ['/dashboard', '/voice', '/sales', '/products', '/customers', '/movements', '/expenses', '/ledger', '/reports', '/settings'].forEach(
+    ['/dashboard', '/sales', '/products', '/customers', '/movements', '/expenses', '/ledger', '/reports', '/settings'].forEach(
       (route) => router.prefetch(route)
     );
   }, [router]);
@@ -95,7 +94,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="h-16 px-5 flex items-center justify-between border-b border-border">
           <Link href="/dashboard" className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-accent/15 border border-accent/30 flex items-center justify-center text-accent">
-              <Mic className="w-4 h-4" />
+              <Sparkles className="w-4 h-4" />
             </div>
             <span className="font-bold text-base tracking-tight">{t.appName}</span>
           </Link>
@@ -155,7 +154,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <header className="sticky top-0 z-20 h-14 px-4 md:px-8 flex items-center justify-between border-b border-border glass-panel">
           <div className="flex items-center gap-2 md:hidden">
             <div className="w-7 h-7 rounded-lg bg-accent/15 flex items-center justify-center text-accent">
-              <Mic className="w-4 h-4" />
+              <Sparkles className="w-4 h-4" />
             </div>
             <span className="font-bold text-sm">{t.appName}</span>
           </div>
@@ -266,15 +265,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span>{t.nav.sales}</span>
           </Link>
 
-          <div className="flex items-center justify-center -mt-6">
-            <Link
-              href="/voice"
-              aria-label={t.nav.voice}
-              className="w-14 h-14 rounded-full bg-accent text-accent-foreground shadow-glow-accent flex items-center justify-center active:scale-95 transition-transform"
-            >
-              <Mic className="w-6 h-6" />
-            </Link>
-          </div>
+          {/* Center slot reserved for Global Bottom-Middle 3D Voice Orb */}
+          <div aria-hidden="true" className="w-14 h-14 mx-auto" />
 
           <Link
             href="/products"

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { Check, CheckCircle2, History, Mic, Square, X, Zap } from 'lucide-react';
+import { Check, CheckCircle2, X, Zap } from 'lucide-react';
 import { useApp } from '@/components/providers/app-provider';
 import { Badge, Button, Card } from '@/components/ui/primitives';
 import { VoiceOrbOverlay } from '@/components/voice/VoiceOrbOverlay';
@@ -584,9 +584,10 @@ export function GlobalVoiceAssistant() {
 
   return (
     <>
-      {/* Full-screen 3D Animated Orb when actively listening/processing */}
+      {/* Global Bottom-Middle 3D Monochrome Voice Orb (never opens a new page) */}
       <VoiceOrbOverlay
-        visible={orbOpen}
+        armed={armed}
+        active={orbOpen || listening || processing}
         listening={listening}
         processing={processing}
         volume={volume}
@@ -594,126 +595,97 @@ export function GlobalVoiceAssistant() {
         maxSec={MAX_VOICE_SECONDS}
         statusLabel={statusLabel}
         transcript={transcript}
+        onOrbTap={toggleGlobalMic}
         onFinishNow={finishListeningNow}
-        onClose={() => {
+        onSleep={() => {
           cooldownUntilRef.current = Date.now() + 900;
           finishListeningNow();
           setOrbOpen(false);
         }}
         onToggleHistory={() => {
           setShowHistory((v) => !v);
-          finishListeningNow();
-          setOrbOpen(false);
         }}
       />
 
-      {/* Floating Bottom Corner Dock */}
-      <div className="fixed bottom-20 md:bottom-6 end-4 z-40 flex flex-col items-end gap-2">
-        {pendingTx ? (
-          <Card glass className="w-[88vw] sm:w-[360px] p-3.5 space-y-2.5 shadow-2xl border border-border">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-foreground">تأكيد التنفيذ</span>
-              <Badge tone="accent">{pendingTx.intent}</Badge>
-            </div>
-            <div className="text-xs font-bold text-foreground">{buildArabicFinalSummary(pendingTx)}</div>
-            <div className="flex items-center gap-2">
-              <Button size="sm" onClick={() => void approveAndRun(pendingTx)} disabled={executing}>
-                <Check className="w-3.5 h-3.5" />
-                موافق وتنفيذ
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setPendingTx(null)}>
-                إلغاء
-              </Button>
-            </div>
-          </Card>
-        ) : null}
-
-        {showHistory ? (
-          <Card glass className="w-[88vw] sm:w-[360px] p-3.5 space-y-2.5 shadow-2xl border border-border">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-foreground">سجل أوامر جن</span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setAutoExecute((v) => !v)}
-                  className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold flex items-center gap-1 ${
-                    autoExecute ? 'bg-accent text-accent-foreground' : 'bg-surface-elevated text-muted-foreground'
-                  }`}
-                >
-                  <Zap className="w-3 h-3" />
-                  {autoExecute ? 'تنفيذ فوري' : 'بموافقة'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowHistory(false)}
-                  className="p-1 rounded-lg text-muted-foreground hover:text-foreground"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+      {/* Centered Floating Confirmation / History Popover above the Bottom-Middle Orb */}
+      {(pendingTx || showHistory) ? (
+        <div className="fixed bottom-24 md:bottom-28 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-2">
+          {pendingTx ? (
+            <Card glass className="w-[88vw] sm:w-[360px] p-3.5 space-y-2.5 shadow-2xl border border-border">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-foreground">تأكيد التنفيذ</span>
+                <Badge tone="accent">{pendingTx.intent}</Badge>
               </div>
-            </div>
-            {doneMsg ? (
-              <div className="p-2 rounded-lg bg-surface-elevated text-xs font-semibold flex items-center gap-1.5 text-foreground">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{doneMsg}</span>
+              <div className="text-xs font-bold text-foreground">{buildArabicFinalSummary(pendingTx)}</div>
+              <div className="flex items-center gap-2">
+                <Button size="sm" onClick={() => void approveAndRun(pendingTx)} disabled={executing}>
+                  <Check className="w-3.5 h-3.5" />
+                  موافق وتنفيذ
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setPendingTx(null)}>
+                  إلغاء
+                </Button>
               </div>
-            ) : null}
-            <div className="space-y-1 max-h-36 overflow-y-auto">
-              {history.length === 0 ? (
-                <p className="text-[11px] text-muted-foreground">لا توجد أوامر منفذة بعد.</p>
-              ) : (
-                history.map((item) => (
-                  <div key={item.id} className="flex items-center justify-between gap-2 text-[11px] px-2 py-1 rounded-lg bg-surface-elevated">
-                    <span className={item.status === 'done' ? 'text-foreground truncate' : 'text-red-400 truncate'}>
-                      {item.summary}
-                    </span>
-                    <span className="text-[10px] text-muted-foreground shrink-0">{item.time}</span>
-                  </div>
-                ))
-              )}
-            </div>
-          </Card>
-        ) : null}
-
-        <div className="flex items-center gap-2">
-          {armed && !orbOpen ? (
-            <div className="px-3 py-1.5 rounded-full bg-surface border border-border shadow-md text-[11px] font-semibold text-foreground flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-zinc-900 dark:bg-white animate-pulse" />
-              <span>وضع السكون — اتكلم للتشغيل</span>
-              <button
-                type="button"
-                onClick={stopAllListening}
-                title="إيقاف الاستماع التلقائي"
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            </Card>
           ) : null}
 
-          <button
-            type="button"
-            onClick={() => setShowHistory((v) => !v)}
-            title="سجل الأوامر الصوتية"
-            className="w-10 h-10 rounded-full bg-surface border border-border text-foreground shadow-md flex items-center justify-center hover:scale-105 transition-transform"
-          >
-            <History className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleGlobalMic}
-            title={orbOpen || listening ? 'إيقاف المايك' : 'تشغيل جن الصوتي'}
-            className={`w-12 h-12 rounded-full flex items-center justify-center shadow-lg transition-all ${
-              orbOpen || listening
-                ? 'bg-red-500 text-white animate-pulse'
-                : 'bg-accent text-accent-foreground hover:scale-105'
-            }`}
-          >
-            {orbOpen || listening ? <Square className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-          </button>
+          {showHistory ? (
+            <Card glass className="w-[88vw] sm:w-[360px] p-3.5 space-y-2.5 shadow-2xl border border-border">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-foreground">سجل أوامر جن</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAutoExecute((v) => !v)}
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold flex items-center gap-1 ${
+                      autoExecute ? 'bg-accent text-accent-foreground' : 'bg-surface-elevated text-muted-foreground'
+                    }`}
+                  >
+                    <Zap className="w-3 h-3" />
+                    {autoExecute ? 'تنفيذ فوري' : 'بموافقة'}
+                  </button>
+                  {armed ? (
+                    <button
+                      type="button"
+                      onClick={stopAllListening}
+                      className="px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-surface-elevated text-muted-foreground hover:text-foreground"
+                    >
+                      إيقاف التلقائي
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setShowHistory(false)}
+                    className="p-1 rounded-lg text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              {doneMsg ? (
+                <div className="p-2 rounded-lg bg-surface-elevated text-xs font-semibold flex items-center gap-1.5 text-foreground">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{doneMsg}</span>
+                </div>
+              ) : null}
+              <div className="space-y-1 max-h-36 overflow-y-auto">
+                {history.length === 0 ? (
+                  <p className="text-[11px] text-muted-foreground">لا توجد أوامر منفذة بعد.</p>
+                ) : (
+                  history.map((item) => (
+                    <div key={item.id} className="flex items-center justify-between gap-2 text-[11px] px-2 py-1 rounded-lg bg-surface-elevated">
+                      <span className={item.status === 'done' ? 'text-foreground truncate' : 'text-red-400 truncate'}>
+                        {item.summary}
+                      </span>
+                      <span className="text-[10px] text-muted-foreground shrink-0">{item.time}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </Card>
+          ) : null}
         </div>
-      </div>
+      ) : null}
     </>
   );
 }
