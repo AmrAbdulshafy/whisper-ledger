@@ -9,14 +9,27 @@ import { VoiceOrbOverlay } from '@/components/voice/VoiceOrbOverlay';
 import { repository } from '@/lib/data/repository';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { Customer, Expense, Product, Sale } from '@/lib/data/types';
+import { parseVoiceTranscript } from '@/lib/voice/parser';
+import { stripExecuteTrigger, tryInstantClientParse } from '@/lib/voice/instant-parser';
 import { ExtractedTransaction } from '@/lib/voice/types';
-import { encodeWav16kMono } from '@/lib/voice/wav-recorder';
 import {
   buildArabicFinalSummary,
   executeAgentPlan,
   isApprovalUtterance,
   isCancelUtterance,
 } from '@/lib/voice/executor';
+
+interface SpeechRec {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((e: { results: ArrayLike<{ isFinal?: boolean; 0: { transcript: string } }> }) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
 
 interface VoiceHistoryItem {
   id: string;
@@ -27,7 +40,6 @@ interface VoiceHistoryItem {
 
 const MAX_VOICE_SECONDS = 15;
 const SILENCE_FINISH_MS = 1800;
-const SPEECH_RMS_THRESHOLD = 0.012;
 
 function canExecuteSingle(tx: ExtractedTransaction): boolean {
   if (tx.intent === 'navigate') return Boolean(tx.targetRoute);
@@ -66,23 +78,11 @@ function canAutoExecute(tx: ExtractedTransaction): boolean {
   return list.some(canExecuteSingle);
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = String(reader.result || '');
-      const idx = result.indexOf(',');
-      resolve(idx >= 0 ? result.slice(idx + 1) : result);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-}
-
 export function GlobalVoiceAssistant() {
   const router = useRouter();
   const pathname = usePathname();
   const {
+    voiceLocale,
     isOnline,
     showToast,
     refreshWorkspaceMode,
@@ -96,34 +96,30 @@ export function GlobalVoiceAssistant() {
 
   const [armed, setArmed] = useState(false);
   const [orbOpen, setOrbOpen] = useState(false);
-  const [recording, setRecording] = useState(false);
+  const [listening, setListening] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [autoExecute, setAutoExecute] = useState(true);
   const [showHistory, setShowHistory] = useState(false);
   const [volume, setVolume] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [transcript, setTranscript] = useState('');
   const [statusLabel, setStatusLabel] = useState('اتكلم يا فندم، جن بيسمعك...');
   const [pendingTx, setPendingTx] = useState<ExtractedTransaction | null>(null);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
   const [history, setHistory] = useState<VoiceHistoryItem[]>([]);
 
-  const streamRef = useRef<MediaStream | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
-  const processorRef = useRef<ScriptProcessorNode | null>(null);
-  const silentGainRef = useRef<GainNode | null>(null);
-  const pcmChunksRef = useRef<Float32Array[]>([]);
-  const rafRef = useRef<number | null>(null);
+  const recRef = useRef<SpeechRec | null>(null);
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const secIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
+  const pulseDecayRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const armedRef = useRef(false);
-  const recordingRef = useRef(false);
+  const listeningRef = useRef(false);
   const processingRef = useRef(false);
-  const hasSpokenRef = useRef(false);
-  const lastVoiceAtRef = useRef(0);
-  const recordStartedAtRef = useRef(0);
+  const latestTextRef = useRef('');
+  const startedAtRef = useRef(0);
   const pendingRef = useRef<ExtractedTransaction | null>(null);
+
   const productsCacheRef = useRef<Product[]>([]);
   const customersCacheRef = useRef<Customer[]>([]);
   const salesCacheRef = useRef<Sale[]>([]);
@@ -161,7 +157,7 @@ export function GlobalVoiceAssistant() {
       : null;
 
     return () => {
-      disarmMic();
+      stopAllListening();
       if (channel && supabase) {
         void supabase.removeChannel(channel);
       }
@@ -207,12 +203,34 @@ export function GlobalVoiceAssistant() {
     }
   };
 
-  const processRecordedAudio = async (blob: Blob, mimeType: string) => {
-    if (blob.size < 1800 || !hasSpokenRef.current) {
-      // Pure silence or tiny click — close orb silently and stay armed
+  const handleUtterance = async (rawText: string) => {
+    const { clean: triggerStripped } = stripExecuteTrigger(rawText);
+    const clean = (triggerStripped || rawText)
+      .replace(/^(يا\s*جن|ياجن|يا\s*چن|جن)\s+/i, '')
+      .trim();
+
+    if (!clean) {
       setOrbOpen(false);
-      setProcessing(false);
-      processingRef.current = false;
+      return;
+    }
+
+    if (isApprovalUtterance(clean) && pendingRef.current) {
+      setOrbOpen(false);
+      await approveAndRun(pendingRef.current);
+      return;
+    }
+    if (isCancelUtterance(clean) && pendingRef.current) {
+      setOrbOpen(false);
+      setPendingTx(null);
+      setDoneMsg('تم الإلغاء.');
+      return;
+    }
+
+    // Ultra-fast (< 2ms) local parser for navigation & simple numeric sales/expenses
+    const instant = tryInstantClientParse(clean);
+    if (instant && autoExecute && canAutoExecute(instant)) {
+      setOrbOpen(false);
+      await approveAndRun(instant);
       return;
     }
 
@@ -221,66 +239,58 @@ export function GlobalVoiceAssistant() {
     setStatusLabel('جن بيفهم الأمر...');
 
     try {
-      const audioBase64 = await blobToBase64(blob);
-      const res = await fetch('/api/voice/extract', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          audioBase64,
-          audioMimeType: mimeType || 'audio/webm',
-          context: {
-            products: productsCacheRef.current.slice(0, 35).map((p) => ({
-              name: p.name,
-              price: p.sellingPrice,
-              stock: p.currentStock,
-            })),
-            customers: customersCacheRef.current.slice(0, 35).map((c) => ({
-              name: c.name,
-              balance: c.outstandingBalance,
-            })),
-            recentSales: salesCacheRef.current.slice(0, 5).map((s) => ({
-              customer: s.customerName,
-              total: s.total,
-              date: s.saleDate,
-            })),
-            recentExpenses: expensesCacheRef.current.slice(0, 5).map((e) => ({
-              desc: e.description,
-              amount: e.amount,
-              category: e.category,
-            })),
-            currentPath: pathname,
-            currency,
-            theme: resolvedTheme,
-          },
-        }),
-      });
+      let parsedTx: ExtractedTransaction;
+      if (isOnline) {
+        const res = await fetch('/api/voice/extract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            transcript: clean,
+            context: {
+              products: productsCacheRef.current.slice(0, 35).map((p) => ({
+                name: p.name,
+                price: p.sellingPrice,
+                stock: p.currentStock,
+              })),
+              customers: customersCacheRef.current.slice(0, 35).map((c) => ({
+                name: c.name,
+                balance: c.outstandingBalance,
+              })),
+              recentSales: salesCacheRef.current.slice(0, 5).map((s) => ({
+                customer: s.customerName,
+                total: s.total,
+                date: s.saleDate,
+              })),
+              recentExpenses: expensesCacheRef.current.slice(0, 5).map((e) => ({
+                desc: e.description,
+                amount: e.amount,
+                category: e.category,
+              })),
+              currentPath: pathname,
+              currency,
+              theme: resolvedTheme,
+            },
+          }),
+        });
+        parsedTx = res.ok ? ((await res.json()) as ExtractedTransaction) : parseVoiceTranscript(clean);
+      } else {
+        parsedTx = parseVoiceTranscript(clean);
+      }
 
-      // Hide the center orb as soon as AI finishes listening/parsing
       setOrbOpen(false);
       setProcessing(false);
       processingRef.current = false;
 
-      if (!res.ok) {
-        showToast('تعذر تحليل الصوت، جرب تاني', 'error');
-        return;
-      }
-
-      const parsedTx = (await res.json()) as ExtractedTransaction;
-      const heard = (parsedTx.rawTranscript || '').trim();
-
       if (parsedTx.intent === 'unknown' && (parsedTx.confidence ?? 0) < 0.3) {
-        if (heard) {
-          showToast(`لم أفهم الأمر: "${heard}"`, 'info');
-        }
+        showToast(`لم أفهم الأمر: "${clean}"`, 'info');
         return;
       }
 
-      if ((parsedTx.intent === 'approve' || isApprovalUtterance(heard)) && pendingRef.current) {
+      if (parsedTx.intent === 'approve' && pendingRef.current) {
         await approveAndRun(pendingRef.current);
         return;
       }
-
-      if ((parsedTx.intent === 'cancel' || isCancelUtterance(heard)) && pendingRef.current) {
+      if (parsedTx.intent === 'cancel' && pendingRef.current) {
         setPendingTx(null);
         setDoneMsg('تم الإلغاء.');
         return;
@@ -296,176 +306,157 @@ export function GlobalVoiceAssistant() {
       setOrbOpen(false);
       setProcessing(false);
       processingRef.current = false;
-      showToast('حصلت مشكلة في الشبكة، جرب تاني', 'error');
+      showToast('تعذر فهم الأمر الصوتي، جرب تاني', 'error');
     }
   };
 
-  const stopRecordingAndSend = () => {
-    if (!recordingRef.current) return;
-    recordingRef.current = false;
-    setRecording(false);
+  const finishListeningNow = () => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
     if (secIntervalRef.current) {
       clearInterval(secIntervalRef.current);
       secIntervalRef.current = null;
     }
-    const chunks = pcmChunksRef.current;
-    pcmChunksRef.current = [];
-    const sampleRate = audioCtxRef.current?.sampleRate || 44100;
-    if (chunks.length === 0) {
-      setOrbOpen(false);
-      return;
-    }
-    const wavBlob = encodeWav16kMono(chunks, sampleRate);
-    void processRecordedAudio(wavBlob, 'audio/wav');
+    try {
+      recRef.current?.stop();
+    } catch {}
   };
 
-  const startActiveRecording = () => {
-    const stream = streamRef.current;
-    if (!stream || recordingRef.current || processingRef.current || !armedRef.current) return;
+  const startOrbSession = () => {
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRec;
+      webkitSpeechRecognition?: new () => SpeechRec;
+    };
+    const SR = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SR) {
+      showToast('التعرف الصوتي غير مدعوم في هذا المتصفح — استخدم Chrome', 'error');
+      armedRef.current = false;
+      setArmed(false);
+      return;
+    }
 
-    pcmChunksRef.current = [];
-    hasSpokenRef.current = false;
-    recordStartedAtRef.current = Date.now();
-    lastVoiceAtRef.current = Date.now();
+    if (listeningRef.current || processingRef.current) return;
+
+    const rec = new SR();
+    rec.lang = voiceLocale || 'ar-EG';
+    rec.continuous = true;
+    rec.interimResults = true;
+
+    latestTextRef.current = '';
+    startedAtRef.current = Date.now();
+    setTranscript('');
     setElapsedSec(0);
+    setVolume(0.15);
     setStatusLabel('بيسمعك الآن... اتكلم بالعامية');
     setOrbOpen(true);
-    setRecording(true);
-    recordingRef.current = true;
+    setListening(true);
+    listeningRef.current = true;
 
     if (secIntervalRef.current) clearInterval(secIntervalRef.current);
     secIntervalRef.current = setInterval(() => {
-      const sec = Math.floor((Date.now() - recordStartedAtRef.current) / 1000);
+      const sec = Math.floor((Date.now() - startedAtRef.current) / 1000);
       setElapsedSec(sec);
       if (sec >= MAX_VOICE_SECONDS) {
-        stopRecordingAndSend();
+        finishListeningNow();
       }
     }, 250);
-  };
 
-  const startVadLoop = () => {
-    const analyser = analyserRef.current;
-    if (!analyser) return;
-    const buffer = new Uint8Array(analyser.fftSize);
-
-    const tick = () => {
-      if (!armedRef.current) return;
-      analyser.getByteTimeDomainData(buffer);
-      let sum = 0;
-      for (let i = 0; i < buffer.length; i++) {
-        const v = (buffer[i] - 128) / 128;
-        sum += v * v;
+    rec.onresult = (e) => {
+      let txt = '';
+      for (let i = 0; i < e.results.length; i++) {
+        txt += e.results[i][0].transcript + ' ';
       }
-      const rms = Math.sqrt(sum / buffer.length);
-      const normalized = Math.min(1, rms * 5.5);
-      setVolume((prev) => prev * 0.6 + normalized * 0.4);
+      const combined = txt.trim();
+      latestTextRef.current = combined;
+      setTranscript(combined);
 
-      const now = Date.now();
-      if (recordingRef.current) {
-        if (rms > SPEECH_RMS_THRESHOLD) {
-          hasSpokenRef.current = true;
-          lastVoiceAtRef.current = now;
-        } else if (hasSpokenRef.current && now - lastVoiceAtRef.current >= SILENCE_FINISH_MS) {
-          stopRecordingAndSend();
-        } else if (!hasSpokenRef.current && now - recordStartedAtRef.current >= 6000) {
-          // User opened orb but didn't speak for 6s -> close orb back to standby
-          stopRecordingAndSend();
-        }
-      } else if (!processingRef.current && rms > SPEECH_RMS_THRESHOLD * 1.6) {
-        // Wake-up from standby when user starts speaking ("يا جن ...")!
-        startActiveRecording();
-        hasSpokenRef.current = true;
-        lastVoiceAtRef.current = now;
+      // Pulse orb animation with speech activity
+      setVolume(0.75 + Math.random() * 0.25);
+      if (pulseDecayRef.current) clearTimeout(pulseDecayRef.current);
+      pulseDecayRef.current = setTimeout(() => setVolume(0.18), 220);
+
+      const { hasTrigger } = stripExecuteTrigger(combined);
+      if (hasTrigger) {
+        finishListeningNow();
+        return;
       }
 
-      rafRef.current = requestAnimationFrame(tick);
+      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = setTimeout(() => {
+        finishListeningNow();
+      }, SILENCE_FINISH_MS);
     };
 
-    rafRef.current = requestAnimationFrame(tick);
-  };
-
-  const armMicAndOpenOrb = async () => {
-    try {
-      preloadCatalog();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-      streamRef.current = stream;
-
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      if (ctx.state === 'suspended') {
-        await ctx.resume();
+    rec.onerror = (e) => {
+      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+      if (secIntervalRef.current) clearInterval(secIntervalRef.current);
+      listeningRef.current = false;
+      setListening(false);
+      setVolume(0);
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        armedRef.current = false;
+        setArmed(false);
+        setOrbOpen(false);
+        showToast('من فضلك اسمح باستخدام الميكروفون من المتصفح', 'error');
+      } else if (e.error === 'no-speech') {
+        setOrbOpen(false);
       }
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      source.connect(analyser);
+    };
 
-      // Capture raw PCM safely for 16kHz WAV (works on all browsers & accepted by Gemini)
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
-      const silentGain = ctx.createGain();
-      silentGain.gain.value = 0;
-      processor.onaudioprocess = (ev) => {
-        if (!recordingRef.current) return;
-        const input = ev.inputBuffer.getChannelData(0);
-        pcmChunksRef.current.push(new Float32Array(input));
-      };
-      source.connect(processor);
-      processor.connect(silentGain);
-      silentGain.connect(ctx.destination);
+    rec.onend = () => {
+      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+      if (secIntervalRef.current) clearInterval(secIntervalRef.current);
+      listeningRef.current = false;
+      setListening(false);
+      setVolume(0);
 
-      audioCtxRef.current = ctx;
-      analyserRef.current = analyser;
-      processorRef.current = processor;
-      silentGainRef.current = silentGain;
-      armedRef.current = true;
-      setArmed(true);
-      setDoneMsg(null);
+      const finalCmd = latestTextRef.current.trim();
+      latestTextRef.current = '';
+      if (finalCmd && armedRef.current) {
+        void handleUtterance(finalCmd);
+      } else {
+        setOrbOpen(false);
+      }
+    };
 
-      startVadLoop();
-      startActiveRecording();
+    recRef.current = rec;
+    try {
+      rec.start();
     } catch {
-      showToast('من فضلك اسمح باستخدام الميكروفون من المتصفح', 'error');
-      disarmMic();
+      listeningRef.current = false;
+      setListening(false);
+      setOrbOpen(false);
     }
   };
 
-  const disarmMic = () => {
+  const stopAllListening = () => {
     armedRef.current = false;
-    recordingRef.current = false;
+    listeningRef.current = false;
     processingRef.current = false;
     setArmed(false);
-    setRecording(false);
+    setListening(false);
     setOrbOpen(false);
     setProcessing(false);
     setVolume(0);
-
-    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     if (secIntervalRef.current) clearInterval(secIntervalRef.current);
-    pcmChunksRef.current = [];
+    if (pulseDecayRef.current) clearTimeout(pulseDecayRef.current);
     try {
-      processorRef.current?.disconnect();
-      silentGainRef.current?.disconnect();
+      recRef.current?.abort();
     } catch {}
-    processorRef.current = null;
-    silentGainRef.current = null;
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
-    void audioCtxRef.current?.close().catch(() => {});
-    audioCtxRef.current = null;
-    analyserRef.current = null;
   };
 
   const toggleGlobalMic = () => {
-    if (armedRef.current) {
-      disarmMic();
+    if (orbOpen || listeningRef.current) {
+      stopAllListening();
     } else {
-      void armMicAndOpenOrb();
+      preloadCatalog();
+      armedRef.current = true;
+      setArmed(true);
+      setDoneMsg(null);
+      startOrbSession();
     }
   };
 
@@ -474,24 +465,22 @@ export function GlobalVoiceAssistant() {
       {/* Full-screen 3D Animated Orb when actively listening/processing */}
       <VoiceOrbOverlay
         visible={orbOpen}
-        listening={recording}
+        listening={listening}
         processing={processing}
         volume={volume}
         elapsedSec={elapsedSec}
         maxSec={MAX_VOICE_SECONDS}
         statusLabel={statusLabel}
-        onFinishNow={() => {
-          hasSpokenRef.current = true;
-          stopRecordingAndSend();
-        }}
-        onClose={disarmMic}
+        transcript={transcript}
+        onFinishNow={finishListeningNow}
+        onClose={stopAllListening}
         onToggleHistory={() => {
           setShowHistory((v) => !v);
-          setOrbOpen(false);
+          stopAllListening();
         }}
       />
 
-      {/* Floating Bottom Corner Dock (Standby status, approval card, history & mic toggle) */}
+      {/* Floating Bottom Corner Dock */}
       <div className="fixed bottom-20 md:bottom-6 end-4 z-40 flex flex-col items-end gap-2">
         {pendingTx ? (
           <Card glass className="w-[88vw] sm:w-[360px] p-3.5 space-y-2.5 shadow-2xl border border-border">
@@ -563,11 +552,11 @@ export function GlobalVoiceAssistant() {
           {armed && !orbOpen ? (
             <button
               type="button"
-              onClick={startActiveRecording}
-              className="px-3 py-1.5 rounded-full bg-surface border border-border shadow-md text-[11px] font-semibold text-foreground flex items-center gap-1.5"
+              onClick={startOrbSession}
+              className="px-3 py-1.5 rounded-full bg-surface border border-border shadow-md text-[11px] font-semibold text-foreground flex items-center gap-1.5 hover:scale-105 transition-transform"
             >
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-              <span>جن جاهز — اتكلم لفتحه</span>
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span>اضغط أو كلم جن</span>
             </button>
           ) : null}
 
@@ -583,14 +572,14 @@ export function GlobalVoiceAssistant() {
           <button
             type="button"
             onClick={toggleGlobalMic}
-            title={armed ? 'إيقاف المايك' : 'تشغيل جن الصوتي'}
+            title={orbOpen || listening ? 'إيقاف المايك' : 'تشغيل جن الصوتي'}
             className={`w-12 h-12 rounded-full flex items-center justify-center shadow-lg transition-all ${
-              armed
+              orbOpen || listening
                 ? 'bg-red-500 text-white animate-pulse'
                 : 'bg-accent text-accent-foreground hover:scale-105'
             }`}
           >
-            {armed ? <Square className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+            {orbOpen || listening ? <Square className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
           </button>
         </div>
       </div>

@@ -12,6 +12,7 @@ interface VoiceOrbOverlayProps {
   elapsedSec: number;
   maxSec: number;
   statusLabel: string;
+  transcript?: string;
   onFinishNow: () => void;
   onClose: () => void;
   onToggleHistory: () => void;
@@ -27,6 +28,7 @@ export function VoiceOrbOverlay({
   elapsedSec,
   maxSec,
   statusLabel,
+  transcript,
   onFinishNow,
   onClose,
   onToggleHistory,
@@ -129,13 +131,13 @@ export function VoiceOrbOverlay({
               <div className="absolute top-4 start-7 w-20 h-10 rounded-full bg-white/55 dark:bg-white/20 blur-md -rotate-25 pointer-events-none" />
             </motion.button>
 
-            {/* Caption & Prompt */}
-            <div className="mt-8 text-center space-y-2 max-w-xs">
+            {/* Caption & Live Transcript */}
+            <div className="mt-8 text-center space-y-2 max-w-sm">
               <p className="text-base sm:text-lg font-bold text-zinc-900 dark:text-white">
-                {statusLabel}
+                {transcript ? `“${transcript}”` : statusLabel}
               </p>
               <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
-                اتكلم بالعامية براحتك — هيتنفذ تلقائيًا فور سكوتك أو اضغط على الكرة للتنفيذ الفوري
+                اتكلم بالعامية براحتك — قل «نفذ» أو اسكت لحظة وهيتم التنفيذ فورًا
               </p>
             </div>
 
